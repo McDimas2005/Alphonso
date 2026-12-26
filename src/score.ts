@@ -102,8 +102,11 @@ export function meterLength(meter: string) {
 }
 
 export function measureLength(measure: Measure) {
-  return measure.events.reduce((sum, event) =>
-    sum + durationUnits[event.duration] * (event.dotted ? 1.5 : 1), 0);
+  return measure.events.reduce((sum, event) => sum + eventLength(event), 0);
+}
+
+export function eventLength(event: NoteEvent) {
+  return durationUnits[event.duration] * (event.dotted ? 1.5 : 1);
 }
 
 export function keyLabel(key: string): string {

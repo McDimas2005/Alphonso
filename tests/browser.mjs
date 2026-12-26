@@ -121,12 +121,14 @@ try {
 
   for (const [action, isPdf] of [['Save PDF', true], ['Save text file', false]]) {
     await page.getByRole('button', { name: 'Export', exact: true }).click();
+    assert.equal(await page.getByLabel('Layout', { exact: true }).inputValue(), 'choir');
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: action, exact: true }).click();
     const result = await download;
     const bytes = await readFile(await result.path());
     assert.match(result.suggestedFilename(), /^Choir practice/);
     if (isPdf) {
+      assert.match(result.suggestedFilename(), /Choir score\.pdf$/);
       assert.match(bytes.subarray(0, 8).toString(), /^%PDF/);
       if (captureDir) await result.saveAs(captureDir + '/test-export.pdf');
     } else {
@@ -134,6 +136,12 @@ try {
     }
     await page.getByText('Score exported.').waitFor();
   }
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByLabel('Layout', { exact: true }).selectOption('selected');
+  const partDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save PDF', exact: true }).click();
+  assert.match((await partDownload).suggestedFilename(), /Upper staff - Numbered notation\.pdf$/);
+  await page.getByText('Score exported.').waitFor();
 
   await load();
   await page.getByRole('button', { name: 'Library', exact: true }).click();

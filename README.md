@@ -7,7 +7,9 @@ Alphonso is an offline-first Android app and installable web app for converting 
 1. Choose a sheet-music PDF, up to 35 MB and 30 pages.
 2. Leave the starting key, time signature and staff layout on automatic for a supported engraved PDF. Set them explicitly if you are using a scan or the detected values need adjustment. For SATB spread across four staves, select **Four staves (SATB)** if needed.
 3. Switch parts or jump to a page. Tap a measure number to compare its staff with the source. **Flagged only** shows measures worth a closer look. Tap a note to edit pitches, duration, accidentals or lyrics, or to add chord tones and rests.
-4. Export all voices or the selected part as a print-ready PDF or text. Your working score and original PDF are saved locally in the library.
+4. Choose **Choir score** for a PDF with stacked voices, shared barlines, and lyrics aligned by rhythmic onset. **Separate parts** and single-part PDFs are available for individual practice. Text exports list each part in order. Your working score and original PDF are saved locally in the library.
+
+The choir PDF uses dots for sustained beats, octave dots above and below the numbers, and bars above subdivisions. Matching lyrics can share a row when their syllables start together. Check starred measures where a part is missing or its durations disagree. When the parts have unmatched barlines, export them separately and compare them with the source.
 
 For supported engraved PDFs, including MuseScore exports with embedded SMuFL glyphs, Alphonso reads the printed clefs, vocal staves, lyrics, rests, pitches, note durations, key and meter changes, and repeat barlines. Simple ties are recognized from engraved curves. Compare ties across systems, tuplets, alternate endings and independent voices on a shared staff with the original. The score editor supports one named part per printed staff and stacked pitches for chords.
 

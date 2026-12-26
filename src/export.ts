@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { jsPDF } from 'jspdf';
 import { saveOnAndroid } from './android-export';
 import type { AndroidExports } from './android-export';
+import { printChoir } from './choir-pdf';
 import { accidentalText, keyLabel, measureKeys, measureMeters, numbered, rhythm, scoreText } from './score';
 import type { NoteEvent, Score } from './score';
 
@@ -40,7 +41,7 @@ export async function exportText(score: Score) {
   return save(new Blob([scoreText(score)], { type: 'text/plain' }), safeName(score.title) + '.txt');
 }
 
-export async function exportPdf(score: Score) {
+export async function exportPdf(score: Score, layout: 'choir' | 'separate' = 'separate') {
   await document.fonts.ready;
   const width = 794;
   const height = 1123;
@@ -81,20 +82,24 @@ export async function exportPdf(score: Score) {
   function startPage(key = score.key, meter = score.meter) {
     ctx!.fillStyle = '#ffffff';
     ctx!.fillRect(0, 0, width, height);
-    text(score.title, margin, 73, 34, 800, '#192139', 'left', width - margin * 2);
-    text('1 = ' + keyLabel(key) + '   /   ' + meter, margin, 105, 16, 600, '#475984');
+    const choir = layout === 'choir';
+    const ink = choir ? '#191919' : '#192139';
+    const caption = choir ? '#424242' : '#475984';
+    text(score.title, margin, 73, 34, 800, ink, 'left', width - margin * 2);
+    text('1 = ' + keyLabel(key) + '   ·   ' + meter, margin, 105, 16, 600, caption);
     const credits = page === 0 ? score.credits ?? [] : [];
-    credits.forEach((value, index) => text(value, margin, 128 + index * 15, 12, 550, '#475984',
+    credits.forEach((value, index) => text(value, margin, 128 + index * 15, 12, 550, caption,
       'left', width - margin * 2));
     const divider = 124 + credits.length * 15;
-    line(margin, divider, width - margin, divider, '#dce3f4');
-    y = divider + 27;
+    line(margin, divider, width - margin, divider, choir ? '#dedede' : '#dce3f4');
+    y = divider + (choir ? 20 : 27);
   }
 
   function commitPage() {
     page++;
-    text('ALPHONSO STUDIO', margin, height - 42, 11, 700, '#526185');
-    text(String(page), width - margin, height - 42, 12, 600, '#526185', 'right');
+    const caption = layout === 'choir' ? '#525252' : '#526185';
+    text('ALPHONSO STUDIO', margin, height - 42, 11, 700, caption);
+    text(String(page), width - margin, height - 42, 12, 600, caption, 'right');
     if (page > 1) pdf.addPage();
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   }
@@ -137,6 +142,19 @@ export async function exportPdf(score: Score) {
   }
 
   startPage();
+  if (layout === 'choir') {
+    printChoir(score, ctx, {
+      left: margin, right: width - margin, top: y, bottom: height - 62,
+      newPage(key, meter) {
+        commitPage();
+        startPage(key, meter);
+        return y;
+      }
+    });
+    commitPage();
+    canvas.width = canvas.height = 0;
+    return save(pdf.output('blob'), safeName(score.title) + ' - Choir score.pdf');
+  }
   for (const part of score.parts) {
     const activeKeys = measureKeys(score, part);
     const activeMeters = measureMeters(score, part);

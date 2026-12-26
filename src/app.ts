@@ -3,6 +3,8 @@ import '@fontsource-variable/manrope';
 import './style.css';
 import { Capacitor } from '@capacitor/core';
 import { icon } from './icons';
+import { choirLayoutIssue } from './choir-layout';
+import type { ScoreExportLayout } from './choir-layout';
 import {
   accidentalText, bottomStep, changeClef, checkMeasureRhythm, clefs, createDemo, durationNames,
   eventText, keyLabel, keys, measureKeys, measureMeters, numbered, pitchName, rhythm
@@ -178,7 +180,7 @@ function guide() {
       <p>Android includes all conversion tools. The web app works offline after its files finish downloading on your first visit. Saved scores live in app or browser storage.</p>
       ${installPrompt ? button('install', 'Install Alphonso', 'arrow-down-to-line') : ''}</section>
       <section class="card guide-card"><span class="square purple">${icon('arrow-down-to-line')}</span><h2>Take your score with you</h2>
-      <p>Export a print-ready numbered score as PDF or save a text copy. Use PDF to preserve octave dots, rhythmic underlines and note placement.</p>
+      <p>Choose <strong>Choir score</strong> to print the voices on a shared beat grid, with their own lyrics where they differ. Separate parts and text copies are also available.</p>
       ${button('demo', 'Open sample score', 'arrow-right')}</section>
     </div>`;
 }
@@ -292,8 +294,8 @@ function showDialog(title: string, content: string, adornment = 'settings-2') {
 }
 
 function formField(label: string, name: string, values: string) {
-  return '<label class="field"><span>' + label + '</span><span class="select-wrap"><select name="' + name +
-    '">' + values + '</select>' + icon('chevron-down') + '</span></label>';
+  return '<label class="field"><span>' + escape(label) + '</span><span class="select-wrap"><select name="' + name +
+    '" aria-label="' + escape(label) + '">' + values + '</select>' + icon('chevron-down') + '</span></label>';
 }
 
 function importFile(file: File) {
@@ -574,9 +576,10 @@ async function act(action: string) {
       break;
     }
     case 'add-measure': {
-      const measures = activePart().measures;
-      const nextPage = measures.findIndex(measure => measure.page > scorePage);
-      measures.splice(nextPage < 0 ? measures.length : nextPage, 0, { events: [], page: scorePage });
+      for (const { measures } of score!.parts) {
+        const nextPage = measures.findIndex(measure => measure.page > scorePage);
+        measures.splice(nextPage < 0 ? measures.length : nextPage, 0, { events: [], page: scorePage });
+      }
       reviewOnly = false;
       refreshEditor();
       const add = document.querySelectorAll<HTMLButtonElement>('.add-note');
@@ -599,22 +602,29 @@ async function act(action: string) {
       noteDialog({ measure: edit!.measure, event: -1, insertAt: edit!.event,
         value: { pitches: [{ step: bottomStep[activePart().clef] }], duration: 'quarter' } });
       break;
-    case 'export':
+    case 'export': {
       if (exporting) return;
-      showDialog('Export score', '<p class="dialog-subtitle">Use the PDF for printing or save a text copy.</p>' +
-        (score!.parts.length > 1 ? '<label class="checkbox export-part"><input type="checkbox" id="part-only"> Export only ' +
-          escape(activePart().name) + '</label>' : '') +
+      const multiple = score!.parts.length > 1;
+      const issue = multiple ? choirLayoutIssue(score!) : undefined;
+      const layouts: ScoreExportLayout[] = issue ? ['separate', 'selected'] : ['choir', 'separate', 'selected'];
+      const labels = { choir: 'Choir score', separate: 'Separate parts', selected: 'Only ' + activePart().name };
+      showDialog('Export score', '<p class="dialog-subtitle">Save a printable PDF or a text copy.</p>' +
+        (multiple ? '<div class="export-part">' + formField('Layout', 'export-layout',
+          options(layouts, value => labels[value], layouts[0])) + '<p class="field-help export-help">' +
+          (issue ? escape(issue) : 'Choir PDF aligns voices and lyrics by beat. Text lists the parts separately.') + '</p></div>' : '') +
         '<div class="export-actions">' + button('download-pdf', 'Save PDF', 'file-text', 'primary') +
         button('download-text', 'Save text file', 'arrow-down-to-line') +
         button('copy', 'Copy notation', 'clipboard') + '</div><p id="export-status" class="dialog-subtitle" role="status"></p>',
         'arrow-down-to-line');
       break;
+    }
     case 'copy':
     case 'download-pdf':
     case 'download-text': {
       if (exporting) return;
       exporting = true;
-      const current = byId<HTMLInputElement>('part-only')?.checked ?
+      const layout = document.querySelector<HTMLSelectElement>('[name="export-layout"]')?.value;
+      const current = layout === 'selected' ?
         { ...score!, title: score!.title + ' – ' + activePart().name, parts: [activePart()] } : score!;
       const modal = byId<HTMLDialogElement>('modal');
       const status = byId('export-status');
@@ -628,7 +638,7 @@ async function act(action: string) {
           await copyScore(current);
           modal?.close();
           toast('Numbered notation copied.');
-        } else if (await (action === 'download-pdf' ? exportPdf(current) : exportText(current))) {
+        } else if (await (action === 'download-pdf' ? exportPdf(current, layout === 'choir' ? 'choir' : 'separate') : exportText(current))) {
           modal?.close();
           toast('Score exported.');
         }

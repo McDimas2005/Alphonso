@@ -363,6 +363,7 @@ footer svg { width: 14px; height: 14px; }
 .checkbox input { width: 18px; height: 18px; accent-color: var(--blue); }
 .export-actions { display: grid; gap: 7px; margin-top: 12px; }
 .export-part { margin-top: 12px; }
+.export-help { margin: 7px 0 0; }
 .conversion-progress { margin: 19px 0; color: var(--muted); font-size: 13px; }
 .conversion-progress progress { display: block; width: 100%; height: 12px; margin-bottom: 8px; accent-color: var(--blue); }
 .toast {
