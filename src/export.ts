@@ -1,10 +1,11 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { jsPDF } from 'jspdf';
+import { saveOnAndroid } from './android-export';
+import type { AndroidExports } from './android-export';
 import { accidentalText, keyLabel, measureKeys, measureMeters, numbered, rhythm, scoreText } from './score';
 import type { NoteEvent, Score } from './score';
 
-const LocalFiles = registerPlugin<{
-  save(options: { name: string; mime: string; base64: string }): Promise<{ saved: boolean }>;
+const LocalFiles = registerPlugin<AndroidExports & {
   copy(options: { text: string }): Promise<void>;
 }>('LocalFiles');
 
@@ -14,15 +15,7 @@ function safeName(title: string) {
 }
 
 async function save(file: Blob, name: string) {
-  if (Capacitor.getPlatform() === 'android') {
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1]);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-    return (await LocalFiles.save({ name, mime: file.type, base64 })).saved;
-  }
+  if (Capacitor.getPlatform() === 'android') return saveOnAndroid(LocalFiles, file, name);
   const url = URL.createObjectURL(file);
   const link = document.createElement('a');
   link.href = url;

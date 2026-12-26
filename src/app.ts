@@ -523,6 +523,8 @@ function setScorePage(page: number) {
   byId('score-page')?.focus({ preventScroll: true });
 }
 
+let exporting = false;
+
 async function act(action: string) {
   switch (action) {
     case 'nav-convert': navigate('convert'); break;
@@ -598,34 +600,45 @@ async function act(action: string) {
         value: { pitches: [{ step: bottomStep[activePart().clef] }], duration: 'quarter' } });
       break;
     case 'export':
+      if (exporting) return;
       showDialog('Export score', '<p class="dialog-subtitle">Use the PDF for printing or save a text copy.</p>' +
         (score!.parts.length > 1 ? '<label class="checkbox export-part"><input type="checkbox" id="part-only"> Export only ' +
           escape(activePart().name) + '</label>' : '') +
         '<div class="export-actions">' + button('download-pdf', 'Save PDF', 'file-text', 'primary') +
         button('download-text', 'Save text file', 'arrow-down-to-line') +
-        button('copy', 'Copy notation', 'clipboard') + '</div>', 'arrow-down-to-line');
+        button('copy', 'Copy notation', 'clipboard') + '</div><p id="export-status" class="dialog-subtitle" role="status"></p>',
+        'arrow-down-to-line');
       break;
     case 'copy':
     case 'download-pdf':
     case 'download-text': {
+      if (exporting) return;
+      exporting = true;
       const current = byId<HTMLInputElement>('part-only')?.checked ?
         { ...score!, title: score!.title + ' – ' + activePart().name, parts: [activePart()] } : score!;
+      const modal = byId<HTMLDialogElement>('modal');
+      const status = byId('export-status');
+      if (status) status.textContent = action === 'copy' ? 'Copying notation…' :
+        action === 'download-pdf' ? 'Preparing PDF…' : 'Preparing text file…';
       const buttons = document.querySelectorAll<HTMLButtonElement>('.export-actions button');
       buttons.forEach(control => { control.disabled = true; });
       try {
         const { copyScore, exportPdf, exportText } = await import('./export');
         if (action === 'copy') {
           await copyScore(current);
-          byId<HTMLDialogElement>('modal')?.close();
+          modal?.close();
           toast('Numbered notation copied.');
         } else if (await (action === 'download-pdf' ? exportPdf(current) : exportText(current))) {
-          byId<HTMLDialogElement>('modal')?.close();
+          modal?.close();
           toast('Score exported.');
         }
-      } catch {
-        byId<HTMLDialogElement>('modal')?.close();
-        toast('Could not export this score. Please try again.');
+      } catch (error) {
+        modal?.close();
+        const message = error instanceof Error ? error.message : '';
+        toast(message || 'Could not export this score. Please try again.');
       } finally {
+        exporting = false;
+        if (status) status.textContent = '';
         buttons.forEach(control => { control.disabled = false; });
       }
       break;
