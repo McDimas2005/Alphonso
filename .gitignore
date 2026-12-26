@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.local
+*.apk
+*.aab
+*.jks
+*.keystore
+
+/public/pdfjs/
