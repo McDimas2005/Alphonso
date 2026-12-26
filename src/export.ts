@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { jsPDF } from 'jspdf';
-import { accidentalText, keyLabel, measureKeys, numbered, rhythm, scoreText } from './score';
+import { accidentalText, keyLabel, measureKeys, measureMeters, numbered, rhythm, scoreText } from './score';
 import type { NoteEvent, Score } from './score';
 
 const LocalFiles = registerPlugin<{
@@ -85,11 +85,11 @@ export async function exportPdf(score: Score) {
     ctx.fill();
   };
 
-  function startPage() {
+  function startPage(key = score.key, meter = score.meter) {
     ctx!.fillStyle = '#ffffff';
     ctx!.fillRect(0, 0, width, height);
     text(score.title, margin, 73, 34, 800, '#192139', 'left', width - margin * 2);
-    text('1 = ' + keyLabel(score.key) + '   /   ' + score.meter, margin, 105, 16, 600, '#475984');
+    text('1 = ' + keyLabel(key) + '   /   ' + meter, margin, 105, 16, 600, '#475984');
     const credits = page === 0 ? score.credits ?? [] : [];
     credits.forEach((value, index) => text(value, margin, 128 + index * 15, 12, 550, '#475984',
       'left', width - margin * 2));
@@ -146,10 +146,11 @@ export async function exportPdf(score: Score) {
   startPage();
   for (const part of score.parts) {
     const activeKeys = measureKeys(score, part);
+    const activeMeters = measureMeters(score, part);
     let x = margin;
     let maxChord = 1;
     let row: Array<{
-      events: NoteEvent[]; width: number; number?: number; end: boolean; key: string;
+      events: NoteEvent[]; width: number; number?: number; end: boolean; key: string; meter: string;
       label?: string; repeatStart?: boolean; repeatEnd?: boolean; review?: boolean;
     }> = [];
     let needsHeading = true;
@@ -166,7 +167,7 @@ export async function exportPdf(score: Score) {
       const rowHeight = 105 + labelHeight + (maxChord - 1) * 33;
       if (y + rowHeight + (needsHeading ? 30 : 0) > height - 75) {
         commitPage();
-        startPage();
+        startPage(row[0].key, row[0].meter);
         needsHeading = true;
       }
       if (needsHeading) {
@@ -209,8 +210,10 @@ export async function exportPdf(score: Score) {
     }
 
     for (const [index, measure] of part.measures.entries()) {
-      const label = [measure.section, measure.pickup ? 'Pickup' : '', measure.key ? '1 = ' + keyLabel(measure.key) : '',
-        measure.meter, measure.tempo ? '♩ = ' + measure.tempo : ''].filter(Boolean).join('   ·   ');
+      const label = [measure.section, measure.pickup ? 'Pickup' : '',
+        measure.key || index === 0 ? '1 = ' + keyLabel(activeKeys[index]) : '',
+        measure.meter || index === 0 ? activeMeters[index] : '',
+        measure.tempo ? '♩ = ' + measure.tempo : ''].filter(Boolean).join('   ·   ');
       if (label) flush();
       let cursor = 0;
       do {
@@ -227,7 +230,7 @@ export async function exportPdf(score: Score) {
           maxChord = Math.max(maxChord, event.pitches.length);
         }
         row.push({ events: segment, width: barWidth, number: start === 0 ? index + 1 : undefined,
-          key: activeKeys[index], label: start === 0 ? label : undefined,
+          key: activeKeys[index], meter: activeMeters[index], label: start === 0 ? label : undefined,
           end: cursor === measure.events.length, repeatStart: start === 0 && measure.repeatStart,
           repeatEnd: cursor === measure.events.length && measure.repeatEnd, review: Boolean(measure.review) });
         x += barWidth;
