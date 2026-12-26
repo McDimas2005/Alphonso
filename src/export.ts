@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { jsPDF } from 'jspdf';
-import { accidentalText, keyLabel, numbered, rhythm, scoreText } from './score';
+import { accidentalText, keyLabel, measureKeys, numbered, rhythm, scoreText } from './score';
 import type { NoteEvent, Score } from './score';
 
 const LocalFiles = registerPlugin<{
@@ -90,8 +90,12 @@ export async function exportPdf(score: Score) {
     ctx!.fillRect(0, 0, width, height);
     text(score.title, margin, 73, 34, 800, '#192139', 'left', width - margin * 2);
     text('1 = ' + keyLabel(score.key) + '   /   ' + score.meter, margin, 105, 16, 600, '#475984');
-    line(margin, 124, width - margin, 124, '#dce3f4');
-    y = 151;
+    const credits = page === 0 ? score.credits ?? [] : [];
+    credits.forEach((value, index) => text(value, margin, 128 + index * 15, 12, 550, '#475984',
+      'left', width - margin * 2));
+    const divider = 124 + credits.length * 15;
+    line(margin, divider, width - margin, divider, '#dce3f4');
+    y = divider + 27;
   }
 
   function commitPage() {
@@ -102,15 +106,15 @@ export async function exportPdf(score: Score) {
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   }
 
-  function drawEvent(event: NoteEvent, x: number, base: number) {
+  function drawEvent(event: NoteEvent, x: number, base: number, key: string, tiedX: number) {
     const { underlines, holds, restCount } = rhythm(event);
     const pitches = [...event.pitches].sort((a, b) => a.step - b.step);
     for (const [index, pitch] of pitches.entries()) {
-      const { degree, octave, alteration } = numbered(pitch, score.key);
+      const { degree, octave, alteration } = numbered(pitch, key);
       const baseline = base - index * 33;
       text(accidentalText(alteration) + degree, x, baseline, 20, 750, '#192139', 'center');
       for (let dotIndex = 0; dotIndex < Math.abs(octave); dotIndex++) {
-        dot(x, octave > 0 ? baseline - 20 - dotIndex * 4 : baseline + 6 + dotIndex * 4);
+        dot(x, octave > 0 ? baseline - 20 - dotIndex * 4 : baseline + 8 + underlines * 2 + dotIndex * 4);
       }
     }
     if (!pitches.length) {
@@ -119,22 +123,47 @@ export async function exportPdf(score: Score) {
     for (let i = 0; i < underlines; i++) line(x - 7, base + 4 + i * 3, x + 7, base + 4 + i * 3);
     if (event.dotted) dot(x + 13 + (restCount - 1) * 21, base - 7);
     for (let i = 0; i < holds; i++) line(x + 20 + i * 21, base - 6, x + 31 + i * 21, base - 6);
-    if (event.lyric) text(event.lyric, x, base + 31, 13, 500, '#475984', 'center', 62);
+    if (event.lyric) text(event.lyric, x, base + 34, 13, 500, '#475984', 'center', 62);
+    if (event.measureRest) text('bar', x + 10, base, 10, 600, '#475984');
+    if (event.tieOut) {
+      const high = base - 24 - (pitches.length - 1) * 33;
+      ctx!.beginPath();
+      ctx!.strokeStyle = '#536289';
+      ctx!.moveTo(x + 4, high);
+      ctx!.quadraticCurveTo((x + tiedX) / 2, high - 10, tiedX - 3, high);
+      ctx!.stroke();
+    }
+    if (event.fermata) {
+      const high = base - 34 - Math.max(0, pitches.length - 1) * 33;
+      ctx!.beginPath();
+      ctx!.strokeStyle = '#192139';
+      ctx!.arc(x, high, 6, Math.PI, 2 * Math.PI);
+      ctx!.stroke();
+      dot(x, high - 2);
+    }
   }
 
   startPage();
   for (const part of score.parts) {
+    const activeKeys = measureKeys(score, part);
     let x = margin;
     let maxChord = 1;
-    let row: Array<{ events: NoteEvent[]; width: number; number?: number; end: boolean }> = [];
+    let row: Array<{
+      events: NoteEvent[]; width: number; number?: number; end: boolean; key: string;
+      label?: string; repeatStart?: boolean; repeatEnd?: boolean; review?: boolean;
+    }> = [];
     let needsHeading = true;
     const eventWidth = (event: NoteEvent) => {
       const timing = rhythm(event);
-      return Math.max(event.lyric ? 70 : 38, 36 + Math.max(timing.holds, timing.restCount - 1) * 21);
+      ctx!.font = '500 13px "DM Sans Variable", sans-serif';
+      const lyric = event.lyric ? Math.min(72, ctx!.measureText(event.lyric).width + 14) : 0;
+      return Math.max(34, lyric, 34 + Math.max(timing.holds, timing.restCount - 1) * 21);
     };
     function flush() {
       if (!row.length) return;
-      const rowHeight = 105 + (maxChord - 1) * 33;
+      const label = row.find(bar => bar.label)?.label;
+      const labelHeight = label ? 22 : 0;
+      const rowHeight = 105 + labelHeight + (maxChord - 1) * 33;
       if (y + rowHeight + (needsHeading ? 30 : 0) > height - 75) {
         commitPage();
         startPage();
@@ -145,16 +174,32 @@ export async function exportPdf(score: Score) {
         y += 32;
         needsHeading = false;
       }
-      const base = y + 53 + (maxChord - 1) * 33;
+      if (label) text(label, margin, y + 11, 13, 760, '#2948c2', 'left', width - margin * 2);
+      const base = y + labelHeight + 53 + (maxChord - 1) * 33;
       x = margin;
-      for (const bar of row) {
-        if (bar.number !== undefined) text(String(bar.number), x + 8, y + 10, 11, 700, '#526185');
+      for (const [barIndex, bar] of row.entries()) {
+        if (bar.number !== undefined) text(String(bar.number), x + 8, y + labelHeight + 10, 11, 700,
+          bar.review ? '#9b600e' : '#526185');
+        if (bar.repeatStart) {
+          line(x + 3, base - 18, x + 3, base + 7);
+          line(x + 6, base - 18, x + 6, base + 7);
+          dot(x + 10, base - 9);
+          dot(x + 10, base - 3);
+        }
         let cursor = x + 23;
-        for (const event of bar.events) {
-          drawEvent(event, cursor, base);
-          cursor += eventWidth(event);
+        for (const [eventIndex, event] of bar.events.entries()) {
+          const advance = eventWidth(event);
+          const tiedX = eventIndex < bar.events.length - 1 ? cursor + advance :
+            barIndex < row.length - 1 ? x + bar.width + 23 : cursor + Math.min(advance - 4, 25);
+          drawEvent(event, cursor, base, bar.key, tiedX);
+          cursor += advance;
         }
         if (bar.end) line(x + bar.width - 3, base - 18, x + bar.width - 3, base + 7, '#536289');
+        if (bar.repeatEnd) {
+          line(x + bar.width - 6, base - 18, x + bar.width - 6, base + 7);
+          dot(x + bar.width - 10, base - 9);
+          dot(x + bar.width - 10, base - 3);
+        }
         x += bar.width;
       }
       y += rowHeight;
@@ -164,6 +209,9 @@ export async function exportPdf(score: Score) {
     }
 
     for (const [index, measure] of part.measures.entries()) {
+      const label = [measure.section, measure.pickup ? 'Pickup' : '', measure.key ? '1 = ' + keyLabel(measure.key) : '',
+        measure.meter, measure.tempo ? '♩ = ' + measure.tempo : ''].filter(Boolean).join('   ·   ');
+      if (label) flush();
       let cursor = 0;
       do {
         const segment: NoteEvent[] = [];
@@ -179,7 +227,9 @@ export async function exportPdf(score: Score) {
           maxChord = Math.max(maxChord, event.pitches.length);
         }
         row.push({ events: segment, width: barWidth, number: start === 0 ? index + 1 : undefined,
-          end: cursor === measure.events.length });
+          key: activeKeys[index], label: start === 0 ? label : undefined,
+          end: cursor === measure.events.length, repeatStart: start === 0 && measure.repeatStart,
+          repeatEnd: cursor === measure.events.length && measure.repeatEnd, review: Boolean(measure.review) });
         x += barWidth;
         if (cursor < measure.events.length) flush();
       } while (cursor < measure.events.length);

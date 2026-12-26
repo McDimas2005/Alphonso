@@ -1,5 +1,5 @@
 export type Clef = 'treble' | 'bass' | 'treble8' | 'alto' | 'tenor';
-export type Duration = 'whole' | 'half' | 'quarter' | 'eighth' | 'sixteenth';
+export type Duration = 'whole' | 'half' | 'quarter' | 'eighth' | 'sixteenth' | 'thirtySecond' | 'sixtyFourth';
 export type Layout = 'auto' | 'single' | 'pair' | 'satb';
 export type Accidental = -2 | -1 | 0 | 1 | 2;
 
@@ -15,11 +15,25 @@ export interface NoteEvent {
   dotted?: boolean;
   lyric?: string;
   uncertain?: boolean;
+  tieOut?: boolean;
+  fermata?: boolean;
+  measureRest?: boolean;
 }
 
 export interface Measure {
   events: NoteEvent[];
   page: number;
+  key?: string;
+  meter?: string;
+  section?: string;
+  tempo?: number;
+  repeatStart?: boolean;
+  repeatEnd?: boolean;
+  pickup?: boolean;
+  sourceY?: number;
+  sourceX?: number;
+  sourceWidth?: number;
+  review?: string;
 }
 
 export interface Part {
@@ -39,6 +53,8 @@ export interface Score {
   updatedAt: number;
   warnings: string[];
   isDemo?: boolean;
+  reading?: 'engraved' | 'optical' | 'mixed';
+  credits?: string[];
 }
 
 export const clefs: Record<Clef, string> = {
@@ -48,7 +64,11 @@ export const bottomStep: Record<Clef, number> = {
   treble: 30, bass: 18, treble8: 23, alto: 24, tenor: 22
 };
 export const durationNames: Record<Duration, string> = {
-  whole: 'Whole', half: 'Half', quarter: 'Quarter', eighth: 'Eighth', sixteenth: 'Sixteenth'
+  whole: 'Whole', half: 'Half', quarter: 'Quarter', eighth: 'Eighth', sixteenth: 'Sixteenth',
+  thirtySecond: 'Thirty-second', sixtyFourth: 'Sixty-fourth'
+};
+const durationUnits: Record<Duration, number> = {
+  whole: 64, half: 32, quarter: 16, eighth: 8, sixteenth: 4, thirtySecond: 2, sixtyFourth: 1
 };
 
 const letters = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
@@ -57,7 +77,34 @@ const flatOrder = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
 const majorKeys = ['Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#'];
 const minorKeys = ['Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#', 'G#', 'D#', 'A#'];
 export const keys = [...majorKeys, ...minorKeys.map(key => key + 'm')];
+export const majorKeyForSignature = (accidentalCount: number) => majorKeys[7 + accidentalCount];
 const mod = (n: number, base: number) => ((n % base) + base) % base;
+
+export function measureKeys(score: Score, part: Part) {
+  let key = score.key;
+  return part.measures.map(measure => key = measure.key ?? key);
+}
+
+export function measureMeters(score: Score, part: Part) {
+  let meter = score.meter;
+  return part.measures.map(measure => meter = measure.meter ?? meter);
+}
+
+export function checkMeasureRhythm(measure: Measure, meter: string) {
+  if (measure.pickup || measure.events.some(event => event.measureRest)) return;
+  const count = measureLength(measure);
+  if (!count || count !== meterLength(meter)) return 'Check meter, rhythm or pickup';
+}
+
+export function meterLength(meter: string) {
+  const [beats, denominator] = meter.split('/').map(Number);
+  return beats * 64 / denominator;
+}
+
+export function measureLength(measure: Measure) {
+  return measure.events.reduce((sum, event) =>
+    sum + durationUnits[event.duration] * (event.dotted ? 1.5 : 1), 0);
+}
 
 export function keyLabel(key: string): string {
   const minor = key.endsWith('m');
@@ -104,9 +151,9 @@ export function accidentalText(value: number): string {
 
 export function rhythm(event: NoteEvent) {
   return {
-    underlines: event.duration === 'eighth' ? 1 : event.duration === 'sixteenth' ? 2 : 0,
+    underlines: Math.max(0, 4 - Math.log2(durationUnits[event.duration])),
     holds: event.pitches.length === 0 ? 0 : event.duration === 'whole' ? 3 : event.duration === 'half' ? 1 : 0,
-    restCount: event.pitches.length ? 1 : event.duration === 'whole' ? 4 : event.duration === 'half' ? 2 : 1
+    restCount: event.pitches.length || event.measureRest ? 1 : event.duration === 'whole' ? 4 : event.duration === 'half' ? 2 : 1
   };
 }
 
@@ -121,20 +168,34 @@ export function eventText(event: NoteEvent, key: string): string {
   if (!notes.length && restCount > 1) value = Array(restCount).fill('0').join(' ');
   if (event.dotted) value += '·';
   if (holds) value += ' –'.repeat(holds);
+  if (event.measureRest) value += ' (bar rest)';
+  if (event.tieOut) value += '~';
+  if (event.fermata) value += ' (fermata)';
   if (event.lyric) value += ' {' + event.lyric + '}';
   return value;
 }
 
 export function scoreText(score: Score): string {
-  return [score.title, '1 = ' + keyLabel(score.key) + '  ·  ' + score.meter, '',
-    ...score.parts.flatMap(part => [
+  return [score.title, ...score.credits ?? [], '1 = ' + keyLabel(score.key) + '  ·  ' + score.meter, '',
+    ...score.parts.flatMap(part => {
+      const activeKeys = measureKeys(score, part);
+      return [
       part.name,
       ...Array.from({ length: Math.ceil(part.measures.length / 4) }, (_, row) =>
         part.measures.slice(row * 4, row * 4 + 4)
-          .map(measure => measure.events.map(event => eventText(event, score.key)).join(' ') || '…')
+          .map((measure, index) => [
+            measure.repeatStart ? '|:' : '',
+            measure.section ? '[' + measure.section + ']' : '',
+            measure.pickup ? '[Pickup]' : '',
+            measure.tempo ? '[♩ = ' + measure.tempo + ']' : '',
+            measure.key ? '[1 = ' + keyLabel(measure.key) + ']' : '',
+            measure.meter ? '[' + measure.meter + ']' : '',
+            measure.events.map(event => eventText(event, activeKeys[row * 4 + index])).join(' ') || '…',
+            measure.repeatEnd ? ':|' : ''
+          ].filter(Boolean).join(' '))
           .join('  |  ') + '  |'),
       ''
-    ])
+    ]; })
   ].join('\n').trimEnd() + '\n';
 }
 

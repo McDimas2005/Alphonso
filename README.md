@@ -5,11 +5,13 @@ Alphonso is an offline-first Android app and installable web app for converting 
 ## Use Alphonso
 
 1. Choose a sheet-music PDF, up to 35 MB and 30 pages.
-2. Select the source key, time signature and number of staves per system. For SATB spread across four staves, select **Four staves (SATB)**. For SATB printed on a grand staff, use **Two staves**.
-3. Review the numbered score with **View source**. Check each part's clef under **Score settings**. Tap a note to edit pitches, accidentals, duration or lyrics. Use the same editor to add chord tones and rests.
-4. Export a print-ready PDF or a text copy. Your working score and original PDF are saved locally in the library.
+2. Leave the starting key, time signature and staff layout on automatic for a supported engraved PDF. Set them explicitly if you are using a scan or the detected values need adjustment. For SATB spread across four staves, select **Four staves (SATB)** if needed.
+3. Switch parts or jump to a page. Tap a measure number to compare its staff with the source. **Flagged only** shows measures worth a closer look. Tap a note to edit pitches, duration, accidentals or lyrics, or to add chord tones and rests.
+4. Export all voices or the selected part as a print-ready PDF or text. Your working score and original PDF are saved locally in the library.
 
-Alphonso works best on clear, upright printed notation. The recognizer detects five-line staves, barlines, pitch positions, common noteheads and some rhythmic markings. Verify the result against the source before rehearsing or sharing it. Printed clef, key and meter changes, rests, accidentals, lyrics, repeats, tuplets, ties and independent voices sharing a staff require manual review. The editable score supports one key and meter for the whole score, one clef per part, and stacked pitches for chords. Library data lives in Android app storage or browser site storage. Keep exported copies if you need to transfer scores between devices.
+For supported engraved PDFs, including MuseScore exports with embedded SMuFL glyphs, Alphonso reads the printed clefs, vocal staves, lyrics, rests, pitches, note durations, key and meter changes, and repeat barlines. Simple ties are recognized from engraved curves. Compare ties across systems, tuplets, alternate endings and independent voices on a shared staff with the original. The score editor supports one named part per printed staff and stacked pitches for chords.
+
+Scans and unsupported engravings use page images for recognition. Review accidentals, rests, rhythms and lyrics on those pages. Library data lives in Android app storage or browser site storage. Export copies to transfer scores between devices.
 
 ## Run locally
 
@@ -49,6 +51,6 @@ In a second terminal, run `npm run test:browser`. Set `CHROMIUM_BIN` if Chromium
 ## Implementation
 
 - Vite and TypeScript with a Capacitor Android shell.
-- PDF.js renders user-selected pages locally. A worker runs the optical music recognition.
+- PDF.js reads embedded score symbols and vector paths locally. A worker runs optical music recognition for image-based pages.
 - IndexedDB stores scores and original PDFs. A build-generated service worker caches the web app's bundled assets.
 - jsPDF assembles the printable export. The plain-text export includes pitches, durations, accidentals and lyrics.

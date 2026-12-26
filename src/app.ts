@@ -4,8 +4,8 @@ import './style.css';
 import { Capacitor } from '@capacitor/core';
 import { icon } from './icons';
 import {
-  accidentalText, bottomStep, changeClef, clefs, createDemo, durationNames,
-  eventText, keyLabel, keys, numbered, pitchName, rhythm
+  accidentalText, bottomStep, changeClef, checkMeasureRhythm, clefs, createDemo, durationNames,
+  eventText, keyLabel, keys, measureKeys, measureMeters, numbered, pitchName, rhythm
 } from './score';
 import type { Accidental, Clef, Duration, Layout, NoteEvent, Pitch, Score } from './score';
 import { deleteProject, listProjects, projectSource, saveProject } from './storage';
@@ -14,11 +14,11 @@ import type { ImportSettings } from './pdf';
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const MAX_SIZE_MB = 35;
 const MAX_PAGES = 30;
-const meters = ['2/4', '3/4', '4/4', '5/4', '6/4', '2/2', '3/8', '6/8', '7/8', '9/8', '12/8'];
+const meters = ['1/4', '2/4', '3/4', '4/4', '5/4', '6/4', '2/2', '3/8', '6/8', '7/8', '9/8', '12/8'];
 const layouts: Record<Layout, string> = {
   auto: 'Detect automatically', single: 'One staff', pair: 'Two staves', satb: 'Four staves (SATB)'
 };
-const savedDefaults: ImportSettings = { key: 'C', meter: '4/4', layout: 'auto' };
+const savedDefaults: ImportSettings = { key: 'auto', meter: 'auto', layout: 'auto' };
 
 type View = 'convert' | 'library' | 'guide' | 'score';
 type EditTarget = { measure: number; event: number; value: NoteEvent; insertAt?: number };
@@ -28,6 +28,10 @@ let score: Score | undefined;
 let projects: Score[] = [];
 let partIndex = 0;
 let sourcePage = 1;
+let scorePage = 1;
+let sourceFocus: { y: number; x?: number; width?: number } | undefined;
+let sourceZoom = 1;
+let reviewOnly = false;
 let sourceOpen = false;
 let pendingFile: File | undefined;
 let currentSource: Blob | undefined;
@@ -163,7 +167,8 @@ function guide() {
     <div class="guide-grid">
       <section class="card guide-card"><span class="square purple">${icon('file-music')}</span><h2>Import and review</h2>
       <p>Choose your PDF, check its key and meter, and select the number of staves per system. Open the source beside the results to verify each part.</p>
-      <p>Alphonso works best with clear, upright printed scores. Lyrics, rests, repeats, ties, printed accidentals and independent voices on one staff require manual review. You can add rests, accidentals and lyrics in the editor.</p></section>
+      <p>On supported engraved PDFs, Alphonso reads embedded score symbols and lyrics. Scanned pages use visual recognition. Use the review flags to check rhythm, and tap a measure number to find its staff in the source.</p>
+      <p>Check the result for slurs, ties across systems, complex subdivisions, and separate voices sharing a staff.</p></section>
       <section class="card guide-card"><span class="square purple">${icon('music')}</span><h2>Numbered notation</h2>
       <dl><div><dt>1–7</dt><dd>Scale degrees beginning on the selected tonic.</dd></div>
       <div><dt>0</dt><dd>A rest.</dd></div><div><dt>•</dt><dd>Dots above or below indicate octave.</dd></div>
@@ -190,14 +195,25 @@ function renderEvent(event: NoteEvent, key: string) {
   }).join('') : '<span class="digit">0</span>'.repeat(timing.restCount);
   return '<span class="event-main"><span class="digits lines-' + timing.underlines +
     (!pitches.length ? ' rest' : '') + '">' + notes + '</span>' + (event.dotted ? '<span>·</span>' : '') +
-    Array(timing.holds).fill('<span class="hold">–</span>').join('') + '</span>' +
+    Array(timing.holds).fill('<span class="hold">–</span>').join('') +
+    (event.tieOut ? '<span class="event-mark" aria-hidden="true">⌢</span>' : '') +
+    (event.fermata ? '<span class="event-mark" aria-hidden="true">𝄐</span>' : '') + '</span>' +
     (event.lyric ? '<span class="lyric">' + escape(event.lyric) + '</span>' : '');
 }
 
 function editor() {
   const current = score!;
   const part = activePart();
-  const unsure = part.measures.flatMap(measure => measure.events).filter(event => event.uncertain).length;
+  const activeKeys = measureKeys(current, part);
+  const activeMeters = measureMeters(current, part);
+  const entries = part.measures.map((measure, index) => ({
+    measure, index, key: activeKeys[index], meter: activeMeters[index],
+    review: current.reading === 'optical' || current.isDemo ? undefined : checkMeasureRhythm(measure, activeMeters[index])
+  })).filter(entry => entry.measure.page === scorePage);
+  const flagged = entries.filter(entry => entry.review || entry.measure.events.some(event => event.uncertain));
+  const shown = reviewOnly ? flagged : entries;
+  const method = current.reading === 'engraved' ? 'Engraved notation' :
+    current.reading === 'mixed' ? 'Engraved notation and scan recognition' : 'Scan recognition';
   return `<div class="editor-top">
     <button type="button" class="text-button back" data-action="nav-convert">${icon('arrow-left')} Convert</button>
     <div class="editor-heading">
@@ -212,8 +228,8 @@ function editor() {
     </div>
   </div>
   ${!current.isDemo ? `<aside class="review">${icon('info')}<div><strong>Review your conversion</strong>
-    <p>Check the key, clef, rhythm and accidentals against the source. Tap a note to edit or add lyrics.${unsure ?
-      ' ' + countLabel(unsure, 'note') + ' in this part need a closer look.' : ''}</p>
+    <p>${escape(method)} · ${countLabel(flagged.length, 'measure')} flagged on this page in ${escape(part.name)}.</p>
+    <p>Tap a measure number to compare with the PDF. Tap a note to edit it.</p>
     ${current.warnings.map(warning => '<p>' + escape(warning) + '</p>').join('')}</div></aside>` : ''}
   <div class="score-layout ${sourceOpen ? 'with-source' : ''}">
     <section class="card notation-card" aria-label="Numbered score">
@@ -225,24 +241,42 @@ function editor() {
       <div class="part-picker" aria-label="Score parts">${current.parts.map((entry, index) =>
         '<button type="button" class="part-chip" data-part="' + index + '" aria-pressed="' + (index === partIndex) + '">' +
         escape(entry.name) + '</button>').join('')}</div>
-      <div class="notation-meta"><span>1 = ${escape(keyLabel(current.key))}</span><span>${escape(current.meter)}</span>
+      ${current.pageCount > 1 || flagged.length ? `<div class="score-pages">
+        ${current.pageCount > 1 ? `<div class="score-page-picker">
+          <button type="button" class="icon-button" data-action="score-prev" aria-label="Previous score page" ${scorePage <= 1 ? 'disabled' : ''}>${icon('chevron-left')}</button>
+          <label class="sr-only" for="score-page">Score page</label>
+          <select class="score-page-select" id="score-page">${options(Array.from({ length: current.pageCount }, (_, i) => String(i + 1)), value => 'Page ' + value + ' of ' + current.pageCount, String(scorePage))}</select>
+          <button type="button" class="icon-button" data-action="score-next" aria-label="Next score page" ${scorePage >= current.pageCount ? 'disabled' : ''}>${icon('chevron-right')}</button>
+        </div>` : ''}
+        <button type="button" class="part-chip" data-action="toggle-review" aria-pressed="${reviewOnly}">${reviewOnly ? 'Show all measures' : 'Flagged only'}</button>
+      </div>` : ''}
+      <div class="notation-meta"><span>1 = ${escape(keyLabel(entries[0]?.key ?? current.key))}</span><span>${escape(entries[0]?.meter ?? current.meter)}</span>
         <span>${escape(clefs[part.clef])} clef</span></div>
-      <div class="measures">${part.measures.map((measure, index) => `
-        <div class="measure">
-          <span class="measure-label" aria-label="Measure ${index + 1}">${index + 1}</span>
+      <div class="measures">${shown.map(({ measure, index, key, meter, review }) => `
+        <div class="measure${review ? ' measure-flagged' : ''}">
+          ${current.sourceName ? `<button class="measure-label measure-link" type="button" data-view-measure="${index}" aria-label="View measure ${index + 1} in source PDF">${index + 1} ${icon('eye')}</button>` :
+            `<span class="measure-label" aria-label="Measure ${index + 1}">${index + 1}</span>`}
+          ${measure.section || measure.tempo || measure.key || measure.meter || measure.pickup ?
+            '<div class="measure-context">' + [measure.section, measure.tempo ? '♩ = ' + measure.tempo : '',
+              measure.key ? '1 = ' + keyLabel(key) : '', measure.meter ? meter : '', measure.pickup ? 'Pickup' : ''].filter(Boolean)
+              .map(value => '<span>' + escape(value!) + '</span>').join('') + '</div>' : ''}
+          ${review ? '<p class="measure-review">' + escape(review) + '</p>' : ''}
           <div class="measure-content">${measure.events.map((event, eventIndex) =>
             '<button type="button" class="note-event' + (event.uncertain ? ' uncertain' : '') + '" data-measure="' + index +
             '" data-event="' + eventIndex + '" aria-label="Edit measure ' + (index + 1) + ', note ' + (eventIndex + 1) +
-            ', ' + escape(eventText(event, current.key)) + '">' + renderEvent(event, current.key) + '</button>').join('')}
+            ', ' + escape(eventText(event, key)) + '">' + renderEvent(event, key) + '</button>').join('')}
+            ${measure.repeatStart || measure.repeatEnd ? '<span class="repeat-mark">' +
+              [measure.repeatStart ? 'Start repeat' : '', measure.repeatEnd ? 'End repeat' : ''].filter(Boolean).join(' · ') + '</span>' : ''}
             <button class="add-note" type="button" data-measure="${index}" data-event="-1" aria-label="Add note to measure ${index + 1}">${icon('plus')}</button>
           </div>
-        </div>`).join('')}</div>
+        </div>`).join('') || '<p class="measure-empty">' + (reviewOnly ? 'No flagged measures on this page.' : 'No measures were read on this page.') + '</p>'}</div>
       <div class="notation-bottom">${button('add-measure', 'Add measure', 'plus', 'plain')}</div>
     </section>
     ${sourceOpen ? `<section class="card source-card" aria-label="Original PDF">
       <div class="source-head"><div><h2>Original PDF</h2><p>Page ${sourcePage} of ${current.pageCount}</p></div><div>
         <button type="button" class="icon-button" aria-label="Previous source page" data-action="source-prev" ${sourcePage <= 1 ? 'disabled' : ''}>${icon('chevron-left')}</button>
         <button type="button" class="icon-button" aria-label="Next source page" data-action="source-next" ${sourcePage >= current.pageCount ? 'disabled' : ''}>${icon('chevron-right')}</button>
+        <button type="button" class="part-chip source-zoom" data-action="source-zoom" aria-label="Zoom original PDF" aria-pressed="${sourceZoom > 1}">${sourceZoom > 1 ? '1×' : '2×'}</button>
       </div></div><div id="source-canvas" class="source-canvas" aria-live="polite">Loading original page…</div>
       </section>` : ''}
   </div>`;
@@ -278,10 +312,10 @@ function importFile(file: File) {
   pendingFile = file;
   showDialog('Set up your score', `<p class="dialog-subtitle">${escape(file.name)}</p>
     <form data-form="import" class="dialog-form">
-      ${formField('Source key', 'key', options(keys, keyLabel, savedDefaults.key))}
-      ${formField('Time signature', 'meter', options(meters, meter => meter, savedDefaults.meter))}
+      ${formField('Starting key', 'key', options(['auto', ...keys], value => value === 'auto' ? 'Detect from PDF' : keyLabel(value), savedDefaults.key))}
+      ${formField('Time signature', 'meter', options(['auto', ...meters], value => value === 'auto' ? 'Detect from PDF' : value, savedDefaults.meter))}
       ${formField('Staves per system', 'layout', options(Object.keys(layouts) as Layout[], value => layouts[value], savedDefaults.layout))}
-      <p class="field-help">For choir scores, choose the number of printed staves in each system.</p>
+      <p class="field-help">Auto reads embedded notation when available. Scans default to C major and 4/4 unless you choose a starting key and meter.</p>
       <div class="dialog-actions">${button('close', 'Cancel', 'x')}<button type="submit" class="button primary">${icon('scan-line')} Convert score</button></div>
     </form>`, 'file-music');
 }
@@ -290,8 +324,8 @@ function settings() {
   const current = score!;
   showDialog('Score settings', `<form data-form="settings" class="dialog-form">
       <label class="field"><span>Title</span><input name="title" value="${escape(current.title)}" maxlength="100" required></label>
-      ${formField('Source key', 'key', options(keys, keyLabel, current.key))}
-      ${formField('Time signature', 'meter', options(meters, meter => meter, current.meter))}
+      ${formField('Starting key', 'key', options(keys, keyLabel, current.key))}
+      ${formField('Starting time signature', 'meter', options([...new Set([...meters, current.meter])], meter => meter, current.meter))}
       <label class="field"><span>Part name</span><input name="part" value="${escape(activePart().name)}" maxlength="45" required></label>
       ${formField('Staff clef', 'clef', options(Object.keys(clefs) as Clef[], value => clefs[value], activePart().clef))}
       <div class="dialog-actions"><button type="submit" class="button primary">${icon('check')} Save settings</button></div>
@@ -322,6 +356,10 @@ function noteDialog(target: EditTarget) {
       </div>
       ${formField('Duration', 'duration', options(Object.keys(durationNames) as Duration[], value => durationNames[value], note.duration))}
       <label class="checkbox"><input type="checkbox" name="dotted" ${note.dotted ? 'checked' : ''}> Dotted duration</label>
+      ${note.pitches.length ? '<label class="checkbox"><input type="checkbox" name="tie" ' +
+        (note.tieOut ? 'checked' : '') + '> Tie to the next note</label>' : '<label class="checkbox"><input type="checkbox" name="measureRest" ' +
+        (note.measureRest ? 'checked' : '') + '> Whole-measure rest</label>'}
+      <label class="checkbox"><input type="checkbox" name="fermata" ${note.fermata ? 'checked' : ''}> Fermata</label>
       <label class="field"><span>Lyric</span><input name="lyric" maxlength="60" value="${escape(note.lyric ?? '')}" placeholder="Optional syllable"></label>
       ${target.event >= 0 ? '<button type="button" class="text-button insert-button" data-action="insert-note">' +
         icon('plus') + ' Insert note before this one</button>' : ''}
@@ -342,7 +380,8 @@ function editedValue(form: HTMLFormElement): NoteEvent {
       staffPosition: old?.step === step ? old.staffPosition : undefined };
   });
   return { pitches, duration: data.get('duration') as Duration,
-    dotted: data.has('dotted'), lyric: String(data.get('lyric')).trim() };
+    dotted: data.has('dotted'), lyric: String(data.get('lyric')).trim(),
+    tieOut: data.has('tie'), fermata: data.has('fermata'), measureRest: data.has('measureRest') };
 }
 
 function toast(message: string) {
@@ -378,6 +417,10 @@ function openScore(item: Score, original?: Blob) {
   score = structuredClone(item);
   currentSource = original;
   sourcePage = 1;
+  scorePage = 1;
+  sourceFocus = undefined;
+  sourceZoom = 1;
+  reviewOnly = false;
   sourceOpen = false;
   partIndex = 0;
   navigate('score');
@@ -394,7 +437,27 @@ async function renderSource() {
     const { sourcePreview } = await import('./pdf');
     const canvas = await sourcePreview(blob, sourcePage, controller.signal);
     canvas.setAttribute('aria-label', 'Original sheet music page ' + sourcePage);
-    if (!controller.signal.aborted) host?.replaceChildren(canvas);
+    if (!controller.signal.aborted && host) {
+      const sheet = document.createElement('div');
+      sheet.className = 'source-sheet';
+      sheet.style.width = sourceZoom * 100 + '%';
+      sheet.append(canvas);
+      if (sourceFocus) {
+        const mark = document.createElement('span');
+        mark.className = 'source-highlight';
+        mark.style.top = 100 * sourceFocus.y + '%';
+        if (sourceFocus.x !== undefined) mark.style.left = 100 * sourceFocus.x + '%';
+        if (sourceFocus.width !== undefined) mark.style.width = 100 * sourceFocus.width + '%';
+        mark.setAttribute('aria-hidden', 'true');
+        sheet.append(mark);
+      }
+      host.replaceChildren(sheet);
+      if (sourceFocus) {
+        host.scrollTop = Math.max(0, sheet.offsetHeight * sourceFocus.y - host.clientHeight * .36);
+        host.scrollLeft = sheet.offsetWidth * ((sourceFocus.x ?? 0) + (sourceFocus.width ?? 1) / 2) -
+          host.clientWidth / 2;
+      }
+    }
   } catch (error) {
     if (!controller.signal.aborted && host) host.textContent = error instanceof Error ? error.message : 'Could not open the original PDF.';
   }
@@ -411,14 +474,15 @@ async function convert(file: File, settings: ImportSettings) {
   modal.addEventListener('cancel', () => controller.abort(), { signal: controller.signal });
   try {
     const { readScore } = await import('./pdf');
-    const result = await readScore(file, settings, controller.signal, (page, total) => {
+    const result = await readScore(file, settings, controller.signal, (page, total, stage) => {
       const progress = byId<HTMLProgressElement>('convert-progress');
       if (progress) {
         progress.max = total;
         progress.value = page - 1;
       }
       const label = byId('convert-status');
-      if (label) label.textContent = 'Reading page ' + page + ' of ' + total + '…';
+      if (label) label.textContent = (stage === 'scan' ? 'Recognizing scan' : 'Reading notation') +
+        ' on page ' + page + ' of ' + total + '…';
     });
     controller.signal.throwIfAborted();
     modal.close();
@@ -451,6 +515,14 @@ function setPart(index: number) {
   document.querySelector<HTMLButtonElement>('[data-part="' + index + '"]')?.focus({ preventScroll: true });
 }
 
+function setScorePage(page: number) {
+  scorePage = Math.min(score!.pageCount, Math.max(1, page));
+  sourcePage = scorePage;
+  sourceFocus = undefined;
+  render();
+  byId('score-page')?.focus({ preventScroll: true });
+}
+
 async function act(action: string) {
   switch (action) {
     case 'nav-convert': navigate('convert'); break;
@@ -463,8 +535,13 @@ async function act(action: string) {
       byId<HTMLDialogElement>('modal')?.close();
       break;
     case 'settings': settings(); break;
+    case 'score-prev': setScorePage(scorePage - 1); break;
+    case 'score-next': setScorePage(scorePage + 1); break;
+    case 'toggle-review': reviewOnly = !reviewOnly; render(); break;
     case 'source':
       sourceOpen = !sourceOpen;
+      sourcePage = scorePage;
+      sourceFocus = undefined;
       render();
       if (sourceOpen && window.matchMedia('(max-width: 820px)').matches) {
         byId('source-canvas')?.scrollIntoView({ block: 'center' });
@@ -473,12 +550,32 @@ async function act(action: string) {
     case 'source-prev':
     case 'source-next':
       sourcePage += action === 'source-prev' ? -1 : 1;
+      sourceFocus = undefined;
       render();
       document.querySelector('.source-head button:not(:disabled)')?.scrollIntoView({ block: 'nearest' });
       break;
+    case 'source-zoom': {
+      const host = byId('source-canvas');
+      const sheet = host?.querySelector<HTMLElement>('.source-sheet');
+      const previous = sourceZoom;
+      sourceZoom = sourceZoom === 1 ? 2 : 1;
+      if (host && sheet) {
+        const scroll = host.scrollTop + host.clientHeight / 2;
+        sheet.style.width = sourceZoom * 100 + '%';
+        host.scrollTop = scroll * sourceZoom / previous - host.clientHeight / 2;
+      }
+      const control = document.querySelector<HTMLButtonElement>('.source-zoom');
+      if (control) {
+        control.textContent = sourceZoom > 1 ? '1×' : '2×';
+        control.setAttribute('aria-pressed', String(sourceZoom > 1));
+      }
+      break;
+    }
     case 'add-measure': {
       const measures = activePart().measures;
-      measures.push({ events: [], page: measures.at(-1)?.page ?? 1 });
+      const nextPage = measures.findIndex(measure => measure.page > scorePage);
+      measures.splice(nextPage < 0 ? measures.length : nextPage, 0, { events: [], page: scorePage });
+      reviewOnly = false;
       refreshEditor();
       const add = document.querySelectorAll<HTMLButtonElement>('.add-note');
       add[add.length - 1]?.focus();
@@ -502,6 +599,8 @@ async function act(action: string) {
       break;
     case 'export':
       showDialog('Export score', '<p class="dialog-subtitle">Use the PDF for printing or save a text copy.</p>' +
+        (score!.parts.length > 1 ? '<label class="checkbox export-part"><input type="checkbox" id="part-only"> Export only ' +
+          escape(activePart().name) + '</label>' : '') +
         '<div class="export-actions">' + button('download-pdf', 'Save PDF', 'file-text', 'primary') +
         button('download-text', 'Save text file', 'arrow-down-to-line') +
         button('copy', 'Copy notation', 'clipboard') + '</div>', 'arrow-down-to-line');
@@ -509,7 +608,8 @@ async function act(action: string) {
     case 'copy':
     case 'download-pdf':
     case 'download-text': {
-      const current = score!;
+      const current = byId<HTMLInputElement>('part-only')?.checked ?
+        { ...score!, title: score!.title + ' – ' + activePart().name, parts: [activePart()] } : score!;
       const buttons = document.querySelectorAll<HTMLButtonElement>('.export-actions button');
       buttons.forEach(control => { control.disabled = true; });
       try {
@@ -540,6 +640,15 @@ app.addEventListener('click', event => {
   const data = control.dataset;
   if (data.action) void act(data.action);
   if (data.part !== undefined) setPart(Number(data.part));
+  if (data.viewMeasure !== undefined) {
+    const measure = activePart().measures[Number(data.viewMeasure)];
+    sourcePage = measure.page;
+    sourceFocus = measure.sourceY === undefined ? undefined :
+      { y: measure.sourceY, x: measure.sourceX, width: measure.sourceWidth };
+    sourceOpen = true;
+    render();
+    byId('source-canvas')?.scrollIntoView({ block: 'nearest' });
+  }
   if (data.project) {
     const project = projects.find(item => item.id === data.project);
     if (project) openScore(project);
@@ -610,6 +719,10 @@ app.addEventListener('submit', event => {
 
 app.addEventListener('change', event => {
   const input = event.target as HTMLInputElement;
+  if (input.id === 'score-page') {
+    setScorePage(Number(input.value));
+    return;
+  }
   if (input.id !== 'pdf-input' || !input.files?.[0]) return;
   const file = input.files[0];
   input.value = '';

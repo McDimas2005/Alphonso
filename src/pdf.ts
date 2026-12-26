@@ -1,9 +1,13 @@
 import { getDocument, GlobalWorkerOptions, PasswordResponses } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import workerURL from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import { connectTie, readEngraving } from './engraved';
+import type { EngravedReading } from './engraved';
 import { assembleParts } from './omr';
 import type { PageReading } from './omr';
-import type { Layout, Score } from './score';
+import { checkMeasureRhythm, measureLength, measureMeters, meterLength } from './score';
+import type { Layout, Part, Score } from './score';
+import { readGeometry } from './pdf-geometry';
 
 GlobalWorkerOptions.workerSrc = workerURL;
 
@@ -11,6 +15,8 @@ export const MAX_SIZE_MB = 35;
 export const MAX_PAGES = 30;
 
 export interface ImportSettings { key: string; meter: string; layout: Layout }
+type Result = Pick<EngravedReading, 'page' | 'parts' | 'warnings' | 'credits'> &
+  { engraved: boolean; ties?: EngravedReading['ties'] };
 
 async function loadPdf(blob: Blob, signal?: AbortSignal): Promise<PDFDocumentProxy> {
   signal?.throwIfAborted();
@@ -76,7 +82,7 @@ async function renderPage(pdf: PDFDocumentProxy, pageNumber: number, maxDimensio
 
 export async function readScore(
   file: File, settings: ImportSettings, signal: AbortSignal,
-  progress: (page: number, total: number) => void
+  progress: (page: number, total: number, stage: 'symbols' | 'scan') => void
 ): Promise<Score> {
   const pdf = await loadPdf(file, signal);
   let worker: Worker | undefined;
@@ -84,17 +90,35 @@ export async function readScore(
     if (pdf.numPages > MAX_PAGES) {
       throw new Error('This PDF has ' + pdf.numPages + ' pages. Split it into files of ' + MAX_PAGES + ' pages or fewer.');
     }
-    worker = new Worker(new URL('./omr.worker.ts', import.meta.url), { type: 'module' });
-    const reader = worker;
-    const readings: PageReading[] = [];
+    const readings: Result[] = [];
     for (let page = 1; page <= pdf.numPages; page++) {
-      progress(page, pdf.numPages);
+      progress(page, pdf.numPages, 'symbols');
+      const pdfPage = await pdf.getPage(page);
+      const viewport = pdfPage.getViewport({ scale: 1 });
+      const geometry = readGeometry(await pdfPage.getOperatorList(), viewport.transform);
+      signal.throwIfAborted();
+      const engraved = readEngraving(geometry, page, settings.layout);
+      if (engraved) {
+        for (const part of engraved.parts) {
+          for (const measure of part.measures) {
+            if (measure.sourceY !== undefined) measure.sourceY /= viewport.height;
+            if (measure.sourceX !== undefined) measure.sourceX /= viewport.width;
+            if (measure.sourceWidth !== undefined) measure.sourceWidth /= viewport.width;
+          }
+        }
+        readings.push({ ...engraved, engraved: true });
+        pdfPage.cleanup();
+        continue;
+      }
+      progress(page, pdf.numPages, 'scan');
+      worker ??= new Worker(new URL('./omr.worker.ts', import.meta.url), { type: 'module' });
+      const reader = worker;
       const { canvas, canvasContext } = await renderPage(pdf, page, 2000, signal);
       const { width, height } = canvas;
       const pixels = canvasContext.getImageData(0, 0, width, height).data;
       canvas.width = canvas.height = 0;
       signal.throwIfAborted();
-      readings.push(await new Promise<PageReading>((resolve, reject) => {
+      const scan = await new Promise<PageReading>((resolve, reject) => {
         const cancel = () => reject(signal.reason);
         signal.addEventListener('abort', cancel, { once: true });
         reader.onmessage = ({ data }) => {
@@ -107,18 +131,70 @@ export async function readScore(
           reject(new Error('The on-device recognizer could not start.'));
         };
         reader.postMessage({ raster: { width, height, pixels }, page, layout: settings.layout }, [pixels.buffer]);
-      }));
+      });
+      try {
+        readings.push({ ...assembleParts([scan], settings.layout), page, engraved: false });
+      } catch (error) {
+        if (pdf.numPages === 1) throw error;
+        readings.push({ parts: [], warnings: ['Page ' + page + ' could not be read. Review it in the source PDF.'],
+          page, engraved: false });
+      }
     }
     signal.throwIfAborted();
-    return {
+    if (!readings.some(reading => reading.parts.length)) {
+      throw new Error('Alphonso could not read notation on these pages. Try a clearer PDF.');
+    }
+    const first = readings.find(reading => reading.parts[0]?.measures.length);
+    const sourceKey = first?.parts[0].measures[0].key ?? 'C';
+    const sourceMeter = readings.find(reading => reading.parts[0]?.measures[0]?.meter)
+      ?.parts[0].measures[0].meter ?? '4/4';
+    const parts: Part[] = [];
+    for (const [pageIndex, reading] of readings.entries()) {
+      reading.parts.forEach((part, index) => {
+        connectTie(readings[pageIndex - 1]?.ties?.[index]?.outgoing, reading.ties?.[index]?.incoming);
+        parts[index] ??= { name: part.name, clef: part.clef, measures: [] };
+        parts[index].measures.push(...part.measures);
+      });
+    }
+    const result: Score = {
       id: crypto.randomUUID(),
       title: file.name.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim() || 'Untitled score',
-      key: settings.key, meter: settings.meter,
+      key: settings.key === 'auto' ? sourceKey : settings.key,
+      meter: settings.meter === 'auto' ? sourceMeter : settings.meter,
       sourceName: file.name,
       pageCount: pdf.numPages,
+      credits: first?.credits,
       updatedAt: Date.now(),
-      ...assembleParts(readings, settings.layout)
+      parts,
+      reading: readings.every(reading => reading.engraved) ? 'engraved' :
+        readings.some(reading => reading.engraved) ? 'mixed' : 'optical',
+      warnings: readings.flatMap(reading => reading.warnings)
     };
+    const opening = parts.flatMap(part => part.measures.slice(0, 1));
+    if (result.reading !== 'optical' && opening.length === parts.length &&
+      opening.every(measure => measure.page === 1 && measure.events.length &&
+        !measure.events.some(event => event.measureRest))) {
+      const length = measureLength(opening[0]);
+      if (length > 0 && length < meterLength(result.meter) &&
+        opening.every(measure => measureLength(measure) === length)) {
+        opening.forEach(measure => { measure.pickup = true; });
+      }
+    }
+    for (const part of parts) {
+      let key = sourceKey;
+      let meter = sourceMeter;
+      for (const measure of part.measures) {
+        if (measure.key === key) delete measure.key;
+        if (measure.meter === meter) delete measure.meter;
+        key = measure.key ?? key;
+        meter = measure.meter ?? meter;
+      }
+      const meters = measureMeters(result, part);
+      part.measures.forEach((measure, index) => {
+        if (result.reading !== 'optical') measure.review = checkMeasureRhythm(measure, meters[index]);
+      });
+    }
+    return result;
   } finally {
     worker?.terminate();
     await pdf.destroy();
