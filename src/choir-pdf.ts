@@ -1,7 +1,7 @@
-import { alignChoir, choirSystems, choirTokens } from './choir-layout';
-import type { ChoirSegment, ChoirToken } from './choir-layout';
-import { accidentalText, numbered } from './score';
-import type { Score } from './score';
+import { alignChoir, choirSystems, choirTokens } from './choir-layout.ts';
+import type { ChoirSegment, ChoirToken } from './choir-layout.ts';
+import { accidentalText, numbered } from './score.ts';
+import type { Score } from './score.ts';
 
 interface PrintArea {
   left: number;
@@ -85,14 +85,14 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
   }
 
   function writeBeams(segment: ChoirSegment, voice: number, xFor: (segment: ChoirSegment, tick: number) => number,
-    baseline: number) {
+    topBeamY: number) {
     const tokens = choirTokens(segment, voice);
     for (let depth = 1; depth <= 4; depth++) {
       let start: ChoirToken | undefined;
       let end: ChoirToken | undefined;
       const flush = () => {
         if (!start || !end) return;
-        const y = baseline - (depth - 1) * BEAM_GAP;
+        const y = topBeamY + (depth - 1) * BEAM_GAP;
         line(xFor(segment, start.tick) - 4.6, y, xFor(segment, end.tick) + 4.6, y, INK, .85);
       };
       for (const token of tokens) {
@@ -141,7 +141,9 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
     const rows = voiceTokens.map((tokens, voice) => {
       let above = 0;
       let below = 0;
+      let beamDepth = 1;
       for (const { token, key } of tokens) {
+        beamDepth = Math.max(beamDepth, token.beams);
         const pitches = [...token.event?.pitches ?? []].sort((a, b) => a.step - b.step);
         for (const [index, pitch] of pitches.entries()) {
           const octave = Math.max(-6, Math.min(6, numbered(pitch, key).octave));
@@ -150,7 +152,7 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
         }
       }
       const hasTie = pendingTies[voice] || tokens.some(placed => placed.token.event?.tieOut);
-      return { above: Math.max(above, 15), below: Math.max(below, 5), hasTie,
+      return { above: Math.max(above, 15), below: Math.max(below, 5), beamDepth, hasTie,
         lyric: lyrics[voice], fermata: tokens.some(placed => placed.token.event?.fermata) };
     });
     const first = system[0];
@@ -175,7 +177,7 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
     const baselines: number[] = [];
     for (const [voice, row] of rows.entries()) {
       const baseline = cursor + row.above + 11 + (row.fermata ? 10 : 0);
-      const beamY = baseline - row.above - 3;
+      const beamY = baseline - row.above - 3 - (row.beamDepth - 1) * BEAM_GAP;
       const tieY = baseline + row.below + 2;
       const lyricY = baseline + row.below + (row.hasTie ? 19 : 14);
       baselines.push(baseline);
