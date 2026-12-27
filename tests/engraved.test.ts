@@ -39,6 +39,8 @@ function choirFixture() {
     glyph(0xe0a4, 95, top + 10);
     glyph('Lu-', 73, top + 31, 11, 12);
     glyph('na', 94, top + 31, 11, 9);
+    glyph('Su-', 73, top + 42, 11, 12);
+    glyph('na', 94, top + 42, 11, 9);
     line(77.3, top + 10.5, 77.3, top + 25);
     line(95.3, top + 10.5, 95.3, top + 25);
     drawings.push({ kind: 'polygon', x1: 77, x2: 96, y1: top + 24, y2: top + 26.4,
@@ -59,12 +61,53 @@ test('embedded notation keeps choir voices, beams, lyrics, rests, ties, repeats 
   const [first, second, third] = result.parts[0].measures;
   assert.equal(first.meter, '4/4');
   assert.deepEqual(first.events.map(note => [note.duration, note.lyric]), [['eighth', 'Lu-'], ['eighth', 'na']]);
+  assert.deepEqual(first.events.map(note => note.alternateLyrics), [['Su-'], ['na']]);
   assert.equal(first.events[0].tieOut, true);
   assert.equal(second.events[0].measureRest, true);
   assert.equal(second.repeatStart, true);
   assert.equal(second.repeatEnd, true);
   assert.equal(third.key, 'D');
   assert.equal(third.events[0].duration, 'half');
+});
+
+test('legacy music glyphs and a piano-only opening retain their proper parts', () => {
+  const drawings: Drawing[] = [];
+  const glyphs: Glyph[] = [];
+  const line = (x1: number, y1: number, x2: number, y2: number) =>
+    drawings.push({ x1, y1, x2, y2, points: [{ x: x1, y: y1 }, { x: x2, y: y2 }], kind: 'line' });
+  const music = (text: string, code: number, x: number, y: number) =>
+    glyphs.push({ x, y, text, code, font: 'ABCDEF+Maestro', size: 20, width: 6, run: glyphs.length });
+  const system = (rows: [number, 'treble' | 'treble8' | 'bass'][]) => {
+    const first = rows[0][0];
+    const grandTop = rows.at(-2)![0];
+    const bottom = rows.at(-1)![0] + 20;
+    line(40, first, 40, bottom);
+    for (const x of [120, 240]) line(x, grandTop, x, bottom);
+    for (const [top, clef] of rows) {
+      for (let step = 0; step < 5; step++) line(40, top + step * 5, 240, top + step * 5);
+      if (top < grandTop) for (const x of [120, 240]) line(x, top, x, top + 20);
+      music(clef === 'treble' ? '%' : clef === 'treble8' ? 'Υ' : '>', clef === 'treble' ? 38 :
+        clef === 'treble8' ? 86 : 63, 43, top + (clef === 'bass' ? 5 : 15));
+      if (top === 45) {
+        music('1', 50, 56, top + 5);
+        music('3', 52, 56, top + 15);
+      }
+      music('œ', 157, 88, top + 10);
+      music('˙', 199, 170, top + 10);
+      // A different font can use the same legacy code for ordinary lyrics.
+      glyphs.push({ x: 84, y: top + 29, text: 'La', code: 157, font: 'Serif', size: 10, width: 12, run: glyphs.length });
+    }
+  };
+  system([[45, 'treble'], [95, 'bass']]);
+  system([[180, 'treble'], [227, 'treble'], [274, 'treble8'], [321, 'bass'], [368, 'treble'], [415, 'bass']]);
+  const reading = readEngraving({ drawings, glyphs }, 1, 'auto');
+  assert.ok(reading);
+  assert.equal(reading.recognized, 16);
+  assert.deepEqual(reading.parts.map(part => part.name), ['Soprano', 'Alto', 'Tenor', 'Bass', 'Piano RH', 'Piano LH']);
+  assert.ok(reading.parts.slice(0, 4).every(part => part.measures[0].absent && part.measures.length === 4));
+  assert.equal(reading.parts[0].measures[0].meter, '2/4');
+  assert.equal(reading.parts[0].measures[2].events[0].lyric, 'La');
+  assert.equal(reading.parts[5].measures[1].events[0].duration, 'half');
 });
 
 test('PDF text moves and glyph advances are applied in reading coordinates', () => {

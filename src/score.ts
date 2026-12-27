@@ -14,6 +14,7 @@ export interface NoteEvent {
   duration: Duration;
   dotted?: boolean;
   lyric?: string;
+  alternateLyrics?: (string | undefined)[];
   uncertain?: boolean;
   tieOut?: boolean;
   fermata?: boolean;
@@ -30,6 +31,8 @@ export interface Measure {
   repeatStart?: boolean;
   repeatEnd?: boolean;
   pickup?: boolean;
+  absent?: boolean;
+  ending?: string;
   sourceY?: number;
   sourceX?: number;
   sourceWidth?: number;
@@ -91,7 +94,7 @@ export function measureMeters(score: Score, part: Part) {
 }
 
 export function checkMeasureRhythm(measure: Measure, meter: string) {
-  if (measure.pickup || measure.events.some(event => event.measureRest)) return;
+  if (measure.absent && !measure.events.length || measure.pickup || measure.events.some(event => event.measureRest)) return;
   const count = measureLength(measure);
   if (!count || count !== meterLength(meter)) return 'Check meter, rhythm or pickup';
 }
@@ -160,6 +163,11 @@ export function rhythm(event: NoteEvent) {
   };
 }
 
+export function eventLyrics(event?: NoteEvent) {
+  const lyrics = [event?.lyric, ...event?.alternateLyrics ?? []];
+  return lyrics.slice(0, lyrics.findLastIndex(Boolean) + 1);
+}
+
 export function eventText(event: NoteEvent, key: string): string {
   const { underlines, holds, restCount } = rhythm(event);
   const notes = event.pitches.map(pitch => {
@@ -175,6 +183,7 @@ export function eventText(event: NoteEvent, key: string): string {
   if (event.tieOut) value += '~';
   if (event.fermata) value += ' (fermata)';
   if (event.lyric) value += ' {' + event.lyric + '}';
+  event.alternateLyrics?.forEach((lyric, index) => { if (lyric) value += ' {' + (index + 2) + '. ' + lyric + '}'; });
   return value;
 }
 
@@ -189,6 +198,7 @@ export function scoreText(score: Score): string {
           .map((measure, index) => [
             measure.repeatStart ? '|:' : '',
             measure.section ? '[' + measure.section + ']' : '',
+            measure.ending ? '[Ending ' + measure.ending + ']' : '',
             measure.pickup ? '[Pickup]' : '',
             measure.tempo ? '[♩ = ' + measure.tempo + ']' : '',
             measure.key ? '[1 = ' + keyLabel(measure.key) + ']' : '',

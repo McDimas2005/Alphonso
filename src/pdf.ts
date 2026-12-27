@@ -90,12 +90,13 @@ export async function readScore(
     if (pdf.numPages > MAX_PAGES) {
       throw new Error('This PDF has ' + pdf.numPages + ' pages. Split it into files of ' + MAX_PAGES + ' pages or fewer.');
     }
-    const readings: Result[] = [];
+    const pages: (Result | PageReading)[] = [];
     for (let page = 1; page <= pdf.numPages; page++) {
       progress(page, pdf.numPages, 'symbols');
       const pdfPage = await pdf.getPage(page);
       const viewport = pdfPage.getViewport({ scale: 1 });
-      const geometry = readGeometry(await pdfPage.getOperatorList(), viewport.transform);
+      const geometry = readGeometry(await pdfPage.getOperatorList(), viewport.transform, id =>
+        pdfPage.commonObjs.has(id) ? (pdfPage.commonObjs.get(id) as { name?: string }).name : undefined);
       signal.throwIfAborted();
       const engraved = readEngraving(geometry, page, settings.layout);
       if (engraved) {
@@ -106,7 +107,7 @@ export async function readScore(
             if (measure.sourceWidth !== undefined) measure.sourceWidth /= viewport.width;
           }
         }
-        readings.push({ ...engraved, engraved: true });
+        pages.push({ ...engraved, engraved: true });
         pdfPage.cleanup();
         continue;
       }
@@ -132,15 +133,31 @@ export async function readScore(
         };
         reader.postMessage({ raster: { width, height, pixels }, page, layout: settings.layout }, [pixels.buffer]);
       });
-      try {
-        readings.push({ ...assembleParts([scan], settings.layout), page, engraved: false });
-      } catch (error) {
-        if (pdf.numPages === 1) throw error;
-        readings.push({ parts: [], warnings: ['Page ' + page + ' could not be read. Review it in the source PDF.'],
-          page, engraved: false });
-      }
+      pages.push(scan);
     }
     signal.throwIfAborted();
+    const readings: Result[] = [];
+    for (let i = 0; i < pages.length;) {
+      const current = pages[i++];
+      if ('engraved' in current) {
+        readings.push(current);
+        continue;
+      }
+      const scans = [current];
+      while (i < pages.length) {
+        const next = pages[i];
+        if ('engraved' in next) break;
+        scans.push(next);
+        i++;
+      }
+      try {
+        readings.push({ ...assembleParts(scans, settings.layout), page: current.page, engraved: false });
+      } catch (error) {
+        if (scans.length === pages.length) throw error;
+        readings.push({ parts: [], warnings: ['No notation could be read on page ' + scans.map(scan => scan.page).join(', ') + '.'],
+          page: current.page, engraved: false });
+      }
+    }
     if (!readings.some(reading => reading.parts.length)) {
       throw new Error('Alphonso could not read notation on these pages. Try a clearer PDF.');
     }
@@ -168,7 +185,13 @@ export async function readScore(
       parts,
       reading: readings.every(reading => reading.engraved) ? 'engraved' :
         readings.some(reading => reading.engraved) ? 'mixed' : 'optical',
-      warnings: readings.flatMap(reading => reading.warnings)
+      warnings: [...new Set([
+        ...readings.flatMap(reading => reading.warnings),
+        ...(readings.every(reading => reading.engraved) ? [] :
+          ['Scanned pages need review. Check clefs, key, meter, notes and durations against the source. Add lyrics from the original.']),
+        ...(new Set(readings.filter(reading => reading.parts.length).map(reading => reading.parts.length)).size > 1
+          ? ['Staff counts vary across pages. Check part assignments and measure alignment.'] : [])
+      ])]
     };
     const opening = parts.flatMap(part => part.measures.slice(0, 1));
     if (result.reading !== 'optical' && opening.length === parts.length &&
@@ -190,9 +213,7 @@ export async function readScore(
         meter = measure.meter ?? meter;
       }
       const meters = measureMeters(result, part);
-      part.measures.forEach((measure, index) => {
-        if (result.reading !== 'optical') measure.review = checkMeasureRhythm(measure, meters[index]);
-      });
+      part.measures.forEach((measure, index) => { measure.review = checkMeasureRhythm(measure, meters[index]); });
     }
     return result;
   } finally {

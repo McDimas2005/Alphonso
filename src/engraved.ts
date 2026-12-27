@@ -29,6 +29,22 @@ const accidental = (glyph: Glyph) => {
 const isTimeDigit = (glyph: Glyph) => symbol(glyph) >= 0xe080 && symbol(glyph) <= 0xe089;
 const center = (glyph: Glyph) => glyph.x + glyph.width / 2;
 
+// Maestro uses legacy character slots, even where the PDF advertises a Unicode mapping.
+const maestro = new Map<number, number>([
+  [35, 0xe262], [37, 0xe260], [38, 0xe050], [46, 0xe1e7], [63, 0xe062], [86, 0xe052],
+  [74, 0xe241], [106, 0xe240], [110, 0xe261], [119, 0xe0a2], [156, 0xe4e5],
+  [157, 0xe0a4], [177, 0xe4e6], [199, 0xe0a3]
+]);
+
+function normalizeMusicFonts(geometry: PageGeometry): PageGeometry {
+  return { ...geometry, glyphs: geometry.glyphs.map(glyph => {
+    if (!/^(?:[A-Z]{6}\+)?Maestro$/i.test(glyph.font ?? '') || glyph.code === undefined) return glyph;
+    const code = glyph.code;
+    const canonical = code >= 48 && code <= 57 ? 0xe080 + code - 48 : maestro.get(code);
+    return { ...glyph, text: String.fromCharCode(canonical ?? 0xe000) };
+  }) };
+}
+
 function position(staff: Staff, y: number) {
   return Math.round((staff.bottom - y) * 2 / staff.space);
 }
@@ -81,13 +97,16 @@ function groupStaves(staves: Staff[], vertical: Drawing[], layout: Layout) {
 
 function barlines(staves: Staff[], vertical: Drawing[], symbols: Glyph[][]) {
   const first = staves[0];
-  const candidates = vertical.filter(line =>
+  const segments = vertical.filter(line =>
+    staves.some(staff => Math.abs(line.y1 - staff.top) < staff.space * .24) &&
+    staves.some(staff => Math.abs(line.y2 - staff.bottom) < staff.space * .24));
+  const candidates = segments.filter(line =>
     line.x1 > first.left + first.space * 3 &&
     line.x1 < first.right - first.space * .65 &&
     line.y1 <= first.top + first.space * .23 &&
     line.y2 >= first.bottom - first.space * .23);
   const ends = candidates.filter(line => staves.every(staff =>
-    vertical.some(other => Math.abs(other.x1 - line.x1) < staff.space * .24 &&
+    segments.some(other => Math.abs(other.x1 - line.x1) < staff.space * .24 &&
       other.y1 <= staff.top + staff.space * .23 && other.y2 >= staff.bottom - staff.space * .23)))
     .map(line => line.x1).sort((a, b) => a - b);
   const merged = ends.filter((x, index) => index === 0 || x - ends[index - 1] > first.space * .9);
@@ -248,24 +267,34 @@ function attachAuxiliaries(
     }
   }
 
-  const lyricsBottom = Math.min(staff.bottom + space * 6.7, nextStaff ? nextStaff.top - space * .9 : Infinity);
+  const lyricsBottom = Math.min(staff.bottom + space * 7.5, nextStaff ? nextStaff.top - space * .9 : Infinity);
   const lyrics = text.filter(run => run.x > staff.left + space * 3 && run.x < staff.right &&
     run.y >= staff.bottom + space * 1.15 && run.y < lyricsBottom &&
-    /[\p{L}]/u.test(run.text)).sort((a, b) => a.x - b.x);
-  let last = -1;
-  for (const [index, lyric] of lyrics.entries()) {
-    const x = (lyric.x + lyric.end) / 2;
-    const nearest = events.map((event, n) => ({ event, n, distance: Math.abs(x - event.x - event.width / 2) }))
-      .filter(candidate => candidate.n > last && candidate.event.note.pitches.length &&
-        candidate.distance < space * 2.65).sort((a, b) => a.distance - b.distance)[0];
-    if (!nearest) continue;
-    const following = lyrics[index + 1];
-    const hasDash = drawings.some(line => line.kind === 'line' &&
-      line.x1 >= lyric.end - space * .15 && line.x1 < Math.min(following?.x ?? lyric.end + space * 3, lyric.end + space * 4) &&
-      line.y2 - line.y1 < space * .1 && line.x2 - line.x1 >= space * .3 &&
-      line.x2 - line.x1 < space * .9 && Math.abs(line.y1 - lyric.y + lyric.size * .24) < space * .38);
-    nearest.event.note.lyric = lyric.text + (hasDash && !lyric.text.endsWith('-') ? '-' : '');
-    last = nearest.n;
+    /[\p{L}]/u.test(run.text)).sort((a, b) => a.y - b.y);
+  const lines: Run[][] = [];
+  for (const lyric of lyrics) {
+    if (!lines.length || lyric.y - lines.at(-1)![0].y > space * .55) lines.push([]);
+    lines.at(-1)!.push(lyric);
+  }
+  for (const [verse, line] of lines.entries()) {
+    line.sort((a, b) => a.x - b.x);
+    let last = -1;
+    for (const [index, lyric] of line.entries()) {
+      const x = (lyric.x + lyric.end) / 2;
+      const nearest = events.map((event, n) => ({ event, n, distance: Math.abs(x - event.x - event.width / 2) }))
+        .filter(candidate => candidate.n > last && candidate.event.note.pitches.length &&
+          candidate.distance < space * 2.65).sort((a, b) => a.distance - b.distance)[0];
+      if (!nearest) continue;
+      const following = line[index + 1];
+      const hasDash = drawings.some(dash => dash.kind === 'line' &&
+        dash.x1 >= lyric.end - space * .15 && dash.x1 < Math.min(following?.x ?? lyric.end + space * 3, lyric.end + space * 4) &&
+        dash.y2 - dash.y1 < space * .1 && dash.x2 - dash.x1 >= space * .3 &&
+        dash.x2 - dash.x1 < space * .9 && Math.abs(dash.y1 - lyric.y + lyric.size * .24) < space * .38);
+      const syllable = lyric.text + (hasDash && !lyric.text.endsWith('-') ? '-' : '');
+      if (verse === 0) nearest.event.note.lyric = syllable;
+      else (nearest.event.note.alternateLyrics ??= [])[verse - 1] = syllable;
+      last = nearest.n;
+    }
   }
 
   for (const [index, event] of events.entries()) {
@@ -369,6 +398,7 @@ function readStaff(
 }
 
 export function readEngraving(geometry: PageGeometry, page: number, layout: Layout): EngravedReading | undefined {
+  geometry = normalizeMusicFonts(geometry);
   const noteheads = geometry.glyphs.filter(isNoteHead).length;
   if (!noteheads && !geometry.glyphs.some(isRest)) return;
   const staves = staffRows(geometry);
@@ -378,7 +408,18 @@ export function readEngraving(geometry: PageGeometry, page: number, layout: Layo
   const groups = groupStaves(staves, vertical, layout);
   const text = textRuns(geometry.glyphs);
   const partCount = Math.max(...groups.map(group => group.length));
-  const labels = partCount === 4 ? ['Soprano', 'Alto', 'Tenor', 'Bass'] :
+  const piano = (group: Staff[]) => {
+    if (group.length < 2) return false;
+    const [upper, lower] = group.slice(-2);
+    return upper.clef === 'treble' && lower.clef === 'bass' && vertical.some(line =>
+      line.x1 > upper.clefEnd && line.y1 <= upper.top + upper.space * .2 &&
+      line.y2 >= lower.bottom - lower.space * .2);
+  };
+  const choirAndPiano = layout === 'auto' && partCount === 6 && groups
+    .filter(group => group.length === partCount).every(piano);
+  const canMap = (group: Staff[]) => choirAndPiano && group.length === 2 && piano(group);
+  const labels = choirAndPiano ? ['Soprano', 'Alto', 'Tenor', 'Bass', 'Piano RH', 'Piano LH'] :
+    partCount === 4 ? ['Soprano', 'Alto', 'Tenor', 'Bass'] :
     partCount === 2 ? ['Upper staff', 'Lower staff'] : [];
   const parts: Part[] = [];
   const ties: TieEdges[] = [];
@@ -405,6 +446,18 @@ export function readEngraving(geometry: PageGeometry, page: number, layout: Layo
       const index = bars.slice(0, -1).findLastIndex(boundary => boundary <= heading.x);
       if (index >= 0) sectionByBar.set(index, heading.text);
     }
+    const endingByBar = new Map<number, string>();
+    for (const ending of text.filter(run => /^\d+(?:\s*,\s*\d+)*\.$/.test(run.text) &&
+      run.y > sectionStaff.top - sectionStaff.space * 12 &&
+      run.y < sectionStaff.top - sectionStaff.space * 2)) {
+      const bracket = geometry.drawings.find(line => line.kind === 'line' &&
+        line.x1 <= ending.x && ending.x - line.x1 < sectionStaff.space * 1.2 &&
+        line.x2 - line.x1 > sectionStaff.space * 2 && line.y2 - line.y1 < sectionStaff.space * .12 &&
+        ending.y - line.y1 > 0 && ending.y - line.y1 < sectionStaff.space * 2.5);
+      if (!bracket) continue;
+      const index = bars.slice(0, -1).findIndex(boundary => Math.abs(boundary - bracket.x1) < sectionStaff.space * 1.6);
+      if (index >= 0) endingByBar.set(index, ending.text.slice(0, -1));
+    }
     const tempoByBar = new Map<number, number>();
     for (const glyph of geometry.glyphs.filter(g => symbol(g) === 0xeca5 &&
       g.y < sectionStaff.top && g.y > sectionStaff.top - sectionStaff.space * 6)) {
@@ -415,6 +468,18 @@ export function readEngraving(geometry: PageGeometry, page: number, layout: Layo
       if (index >= 0 && tempo) tempoByBar.set(index, Number(tempo));
     }
 
+    const offset = canMap(group) ? partCount - group.length : 0;
+    if (offset) {
+      const clefs: Clef[] = ['treble', 'treble', 'treble8', 'bass'];
+      for (let index = 0; index < offset; index++) {
+        parts[index] ??= { name: labels[index], clef: clefs[index], measures: [] };
+        for (const [bar, start] of bars.slice(0, -1).entries()) {
+          parts[index].measures.push({ events: [], absent: true, page, sourceX: start,
+            sourceY: group[0].top, sourceWidth: bars[bar + 1] - start, key: keys.get(bar), meter: meters.get(bar) });
+        }
+        if (ties[index]) ties[index].outgoing = undefined;
+      }
+    }
     group.forEach((staff, index) => {
       const signature = signaturesByStaff[index];
       const suppressed = signature.changes.filter(change => confirmed.some(found =>
@@ -422,23 +487,27 @@ export function readEngraving(geometry: PageGeometry, page: number, layout: Layo
       const result = readStaff(staff, staves[staves.indexOf(staff) + 1], symbols[index], text, geometry, vertical, bars, page, keys, meters,
         [...signature.initial?.symbols ?? [], ...suppressed]);
       recognized += result.recognized;
-      connectTie(ties[index]?.outgoing, result.ties.incoming);
-      ties[index] = { incoming: ties[index] ? ties[index].incoming : result.ties.incoming,
+      const part = index + offset;
+      connectTie(ties[part]?.outgoing, result.ties.incoming);
+      ties[part] = { incoming: parts[part]?.measures.length ? ties[part]?.incoming : result.ties.incoming,
         outgoing: result.ties.outgoing };
       result.measures.forEach((measure, bar) => {
         measure.section = sectionByBar.get(bar);
+        measure.ending = endingByBar.get(bar);
         measure.tempo = tempoByBar.get(bar);
       });
-      parts[index] ??= { name: labels[index] ?? (partCount === 1 ? 'Melody' : 'Staff ' + (index + 1)),
+      parts[part] ??= { name: labels[part] ?? (partCount === 1 ? 'Melody' : 'Staff ' + (part + 1)),
         clef: staff.clef, measures: [] };
-      parts[index].measures.push(...result.measures);
+      parts[part].measures.push(...result.measures);
     });
   }
   if (recognized < noteheads * .72) return;
   const warnings = [];
   if (noteheads !== recognized) warnings.push('Page ' + page + ' has ' + (noteheads - recognized) +
     ' notehead(s) that could not be assigned to a staff. Compare this page with the original.');
-  if (new Set(groups.map(group => group.length)).size > 1) warnings.push('Page ' + page + ' has changing staff counts. Check voice assignments.');
+  if (groups.some(group => group.length !== partCount && !canMap(group))) {
+    warnings.push('Page ' + page + ' has changing staff counts. Check voice assignments.');
+  }
   const credits = page === 1 ? scoreCredits(text, staves[0].top, staves[0].space) : undefined;
   return { page, parts, recognized, noteheads, warnings, credits, ties };
 }

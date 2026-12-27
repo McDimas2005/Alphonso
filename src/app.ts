@@ -7,7 +7,7 @@ import { choirLayoutIssue } from './choir-layout';
 import type { ScoreExportLayout } from './choir-layout';
 import {
   accidentalText, bottomStep, changeClef, checkMeasureRhythm, clefs, createDemo, durationNames,
-  eventText, keyLabel, keys, measureKeys, measureMeters, numbered, pitchName, rhythm
+  eventLyrics, eventText, keyLabel, keys, measureKeys, measureMeters, numbered, pitchName, rhythm
 } from './score';
 import type { Accidental, Clef, Duration, Layout, NoteEvent, Pitch, Score } from './score';
 import { deleteProject, listProjects, projectSource, saveProject } from './storage';
@@ -200,7 +200,7 @@ function renderEvent(event: NoteEvent, key: string) {
     Array(timing.holds).fill('<span class="hold">–</span>').join('') +
     (event.tieOut ? '<span class="event-mark" aria-hidden="true">⌢</span>' : '') +
     (event.fermata ? '<span class="event-mark" aria-hidden="true">𝄐</span>' : '') + '</span>' +
-    (event.lyric ? '<span class="lyric">' + escape(event.lyric) + '</span>' : '');
+    eventLyrics(event).map(lyric => '<span class="lyric">' + (lyric ? escape(lyric) : '&nbsp;') + '</span>').join('');
 }
 
 function editor() {
@@ -210,7 +210,7 @@ function editor() {
   const activeMeters = measureMeters(current, part);
   const entries = part.measures.map((measure, index) => ({
     measure, index, key: activeKeys[index], meter: activeMeters[index],
-    review: current.reading === 'optical' || current.isDemo ? undefined : checkMeasureRhythm(measure, activeMeters[index])
+    review: current.isDemo ? undefined : checkMeasureRhythm(measure, activeMeters[index])
   })).filter(entry => entry.measure.page === scorePage);
   const flagged = entries.filter(entry => entry.review || entry.measure.events.some(event => event.uncertain));
   const shown = reviewOnly ? flagged : entries;
@@ -258,11 +258,13 @@ function editor() {
         <div class="measure${review ? ' measure-flagged' : ''}">
           ${current.sourceName ? `<button class="measure-label measure-link" type="button" data-view-measure="${index}" aria-label="View measure ${index + 1} in source PDF">${index + 1} ${icon('eye')}</button>` :
             `<span class="measure-label" aria-label="Measure ${index + 1}">${index + 1}</span>`}
-          ${measure.section || measure.tempo || measure.key || measure.meter || measure.pickup ?
+          ${measure.section || measure.ending || measure.tempo || measure.key || measure.meter || measure.pickup ?
             '<div class="measure-context">' + [measure.section, measure.tempo ? '♩ = ' + measure.tempo : '',
-              measure.key ? '1 = ' + keyLabel(key) : '', measure.meter ? meter : '', measure.pickup ? 'Pickup' : ''].filter(Boolean)
+              measure.key ? '1 = ' + keyLabel(key) : '', measure.meter ? meter : '', measure.pickup ? 'Pickup' : '',
+              measure.ending ? 'Ending ' + measure.ending : ''].filter(Boolean)
               .map(value => '<span>' + escape(value!) + '</span>').join('') + '</div>' : ''}
           ${review ? '<p class="measure-review">' + escape(review) + '</p>' : ''}
+          ${measure.absent && !measure.events.length ? '<p class="measure-review">Staff absent in the source</p>' : ''}
           <div class="measure-content">${measure.events.map((event, eventIndex) =>
             '<button type="button" class="note-event' + (event.uncertain ? ' uncertain' : '') + '" data-measure="' + index +
             '" data-event="' + eventIndex + '" aria-label="Edit measure ' + (index + 1) + ', note ' + (eventIndex + 1) +
@@ -317,7 +319,7 @@ function importFile(file: File) {
       ${formField('Starting key', 'key', options(['auto', ...keys], value => value === 'auto' ? 'Detect from PDF' : keyLabel(value), savedDefaults.key))}
       ${formField('Time signature', 'meter', options(['auto', ...meters], value => value === 'auto' ? 'Detect from PDF' : value, savedDefaults.meter))}
       ${formField('Staves per system', 'layout', options(Object.keys(layouts) as Layout[], value => layouts[value], savedDefaults.layout))}
-      <p class="field-help">Auto reads embedded notation when available. Scans default to C major and 4/4 unless you choose a starting key and meter.</p>
+      <p class="field-help">Choose a key and meter if you know them. Auto reads printed signatures where possible and falls back to C major and 4/4.</p>
       <div class="dialog-actions">${button('close', 'Cancel', 'x')}<button type="submit" class="button primary">${icon('scan-line')} Convert score</button></div>
     </form>`, 'file-music');
 }
@@ -363,6 +365,9 @@ function noteDialog(target: EditTarget) {
         (note.measureRest ? 'checked' : '') + '> Whole-measure rest</label>'}
       <label class="checkbox"><input type="checkbox" name="fermata" ${note.fermata ? 'checked' : ''}> Fermata</label>
       <label class="field"><span>Lyric</span><input name="lyric" maxlength="60" value="${escape(note.lyric ?? '')}" placeholder="Optional syllable"></label>
+      ${Array.from({ length: note.alternateLyrics?.length ?? 0 }, (_, i) =>
+        '<label class="field"><span>Verse ' + (i + 2) + '</span><input name="verse" maxlength="60" value="' +
+        escape(note.alternateLyrics?.[i] ?? '') + '"></label>').join('')}
       ${target.event >= 0 ? '<button type="button" class="text-button insert-button" data-action="insert-note">' +
         icon('plus') + ' Insert note before this one</button>' : ''}
       <div class="dialog-actions">${target.event >= 0 ? button('delete-note', 'Delete', 'trash-2', 'danger') : ''}
@@ -383,6 +388,7 @@ function editedValue(form: HTMLFormElement): NoteEvent {
   });
   return { pitches, duration: data.get('duration') as Duration,
     dotted: data.has('dotted'), lyric: String(data.get('lyric')).trim(),
+    alternateLyrics: data.getAll('verse').map(value => String(value).trim() || undefined),
     tieOut: data.has('tie'), fermata: data.has('fermata'), measureRest: data.has('measureRest') };
 }
 
@@ -424,7 +430,8 @@ function openScore(item: Score, original?: Blob) {
   sourceZoom = 1;
   reviewOnly = false;
   sourceOpen = false;
-  partIndex = 0;
+  partIndex = Math.max(0, item.parts.findIndex(part => part.measures.some(measure => measure.page === 1 &&
+    !measure.absent && measure.events.length > 0)));
   navigate('score');
 }
 

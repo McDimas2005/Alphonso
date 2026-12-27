@@ -3,7 +3,7 @@ import { jsPDF } from 'jspdf';
 import { saveOnAndroid } from './android-export';
 import type { AndroidExports } from './android-export';
 import { printChoir } from './choir-pdf';
-import { accidentalText, keyLabel, measureKeys, measureMeters, numbered, rhythm, scoreText } from './score';
+import { accidentalText, eventLyrics, keyLabel, measureKeys, measureMeters, numbered, rhythm, scoreText } from './score';
 import type { NoteEvent, Score } from './score';
 
 const LocalFiles = registerPlugin<AndroidExports & {
@@ -98,7 +98,9 @@ export async function exportPdf(score: Score, layout: 'choir' | 'separate' = 'se
   function commitPage() {
     page++;
     const caption = layout === 'choir' ? '#525252' : '#526185';
-    text('ALPHONSO STUDIO', margin, height - 42, 11, 700, caption);
+    text(score.reading === 'optical' || score.reading === 'mixed' ?
+      'ALPHONSO STUDIO  ·  REVIEW SCANNED NOTATION AGAINST THE SOURCE' : 'ALPHONSO STUDIO',
+    margin, height - 42, 11, 700, caption);
     text(String(page), width - margin, height - 42, 12, 600, caption, 'right');
     if (page > 1) pdf.addPage();
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
@@ -121,7 +123,9 @@ export async function exportPdf(score: Score, layout: 'choir' | 'separate' = 'se
     for (let i = 0; i < underlines; i++) line(x - 7, base + 4 + i * 3, x + 7, base + 4 + i * 3);
     if (event.dotted) dot(x + 13 + (restCount - 1) * 21, base - 7);
     for (let i = 0; i < holds; i++) line(x + 20 + i * 21, base - 6, x + 31 + i * 21, base - 6);
-    if (event.lyric) text(event.lyric, x, base + 34, 13, 500, '#475984', 'center', 62);
+    eventLyrics(event).forEach((lyric, index) => {
+      if (lyric) text(lyric, x, base + 34 + index * 16, 13, 500, '#475984', 'center', 62);
+    });
     if (event.measureRest) text('bar', x + 10, base, 10, 600, '#475984');
     if (event.tieOut) {
       const high = base - 24 - (pitches.length - 1) * 33;
@@ -168,14 +172,16 @@ export async function exportPdf(score: Score, layout: 'choir' | 'separate' = 'se
     const eventWidth = (event: NoteEvent) => {
       const timing = rhythm(event);
       ctx!.font = '500 13px "DM Sans Variable", sans-serif';
-      const lyric = event.lyric ? Math.min(72, ctx!.measureText(event.lyric).width + 14) : 0;
+      const lyric = Math.max(0, ...eventLyrics(event).map(value => value ?
+        Math.min(72, ctx!.measureText(value).width + 14) : 0));
       return Math.max(34, lyric, 34 + Math.max(timing.holds, timing.restCount - 1) * 21);
     };
     function flush() {
       if (!row.length) return;
       const label = row.find(bar => bar.label)?.label;
       const labelHeight = label ? 22 : 0;
-      const rowHeight = 105 + labelHeight + (maxChord - 1) * 33;
+      const verses = Math.max(1, ...row.flatMap(bar => bar.events.map(event => eventLyrics(event).length)));
+      const rowHeight = 105 + labelHeight + (maxChord - 1) * 33 + (verses - 1) * 16;
       if (y + rowHeight + (needsHeading ? 30 : 0) > height - 75) {
         commitPage();
         startPage(row[0].key, row[0].meter);
@@ -221,7 +227,7 @@ export async function exportPdf(score: Score, layout: 'choir' | 'separate' = 'se
     }
 
     for (const [index, measure] of part.measures.entries()) {
-      const label = [measure.section, measure.pickup ? 'Pickup' : '',
+      const label = [measure.section, measure.ending ? 'Ending ' + measure.ending : '', measure.pickup ? 'Pickup' : '',
         measure.key || index === 0 ? '1 = ' + keyLabel(activeKeys[index]) : '',
         measure.meter || index === 0 ? activeMeters[index] : '',
         measure.tempo ? '♩ = ' + measure.tempo : ''].filter(Boolean).join('   ·   ');

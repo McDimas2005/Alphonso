@@ -9,6 +9,8 @@ export interface Glyph {
   size: number;
   width: number;
   run: number;
+  font?: string;
+  code?: number;
 }
 
 export interface Drawing {
@@ -41,6 +43,7 @@ interface State {
   wordSpace: number;
   leading: number;
   rise: number;
+  font?: string;
 }
 
 const identity: Matrix = [1, 0, 0, 1, 0, 0];
@@ -100,12 +103,13 @@ function drawing(matrix: Matrix, args: unknown[], results: Drawing[]) {
 }
 
 /** Recover positioned glyphs and paths for horizontal text from PDF.js paint operators. */
-export function readGeometry(list: PdfOperators, viewport: number[]): PageGeometry {
+export function readGeometry(list: PdfOperators, viewport: number[], fontName?: (id: string) => string | undefined): PageGeometry {
   let current: State = { matrix: viewport as Matrix, textMatrix: identity, line: [0, 0], x: 0,
     size: 0, hScale: 1, charSpace: 0, wordSpace: 0, leading: 0, rise: 0 };
   const frames: State[] = [];
   const glyphs: Glyph[] = [];
   const drawings: Drawing[] = [];
+  const fonts = new Map<string, string | undefined>();
   let run = 0;
   const moveText = (x: number, y: number) => {
     current.line = [current.line[0] + x, current.line[1] + y];
@@ -129,7 +133,13 @@ export function readGeometry(list: PdfOperators, viewport: number[]): PageGeomet
         current.line = [0, 0];
         current.x = 0;
         break;
-      case OPS.setFont: current.size = n[1]; break;
+      case OPS.setFont: {
+        const id = args[0] as string;
+        current.size = n[1];
+        if (!fonts.has(id)) fonts.set(id, fontName?.(id));
+        current.font = fonts.get(id);
+        break;
+      }
       case OPS.setHScale: current.hScale = n[0] / 100; break;
       case OPS.setCharSpacing: current.charSpace = n[0]; break;
       case OPS.setWordSpacing: current.wordSpace = n[0]; break;
@@ -142,7 +152,7 @@ export function readGeometry(list: PdfOperators, viewport: number[]): PageGeomet
         break;
       case OPS.nextLine: moveText(0, current.leading); break;
       case OPS.showText: {
-        const chars = args[0] as (number | { unicode: string; width: number; isSpace: boolean })[];
+        const chars = args[0] as (number | { unicode: string; width: number; isSpace: boolean; originalCharCode?: number })[];
         const matrix = combine(current.matrix, current.textMatrix);
         const size = Math.abs(current.size);
         const scale = current.hScale * Math.sign(current.size);
@@ -156,7 +166,7 @@ export function readGeometry(list: PdfOperators, viewport: number[]): PageGeomet
           if (char.unicode && Math.abs(matrix[1]) < .2 && Math.abs(matrix[2]) < .2) {
             const coordinate = point(matrix, current.x + advance * scale, current.line[1] + current.rise);
             glyphs.push({ ...coordinate, run, text: char.unicode, size: size * Math.abs(matrix[3]),
-              width: width * Math.abs(matrix[0] * scale) });
+              width: width * Math.abs(matrix[0] * scale), font: current.font, code: char.originalCharCode });
           }
           advance += width + current.charSpace + (char.isSpace ? current.wordSpace : 0);
         }

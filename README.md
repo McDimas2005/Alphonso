@@ -11,9 +11,9 @@ Alphonso is an offline-first Android app and installable web app for converting 
 
 The choir PDF uses dots for sustained beats, octave dots above and below the numbers, and bars above subdivisions. Matching lyrics can share a row when their syllables start together. Check starred measures where a part is missing or its durations disagree. When the parts have unmatched barlines, export them separately and compare them with the source.
 
-For supported engraved PDFs, including MuseScore exports with embedded SMuFL glyphs, Alphonso reads the printed clefs, vocal staves, lyrics, rests, pitches, note durations, key and meter changes, and repeat barlines. Simple ties are recognized from engraved curves. Compare ties across systems, tuplets, alternate endings and independent voices on a shared staff with the original. The score editor supports one named part per printed staff and stacked pitches for chords.
+For supported engraved PDFs, including MuseScore with embedded SMuFL glyphs and Finale Maestro, Alphonso reads the printed clefs, staves, lyric verses, rests, pitches, note durations, key and meter changes, and repeat barlines. It also reads simple ties and supported first and second ending labels. The score editor supports one named part per printed staff and stacked pitches for chords. Compare tuplets and independent rhythms on a shared staff with the original.
 
-Scans and unsupported engravings use page images for recognition. Review accidentals, rests, rhythms and lyrics on those pages. Library data lives in Android app storage or browser site storage. Export copies to transfer scores between devices.
+Scans and unsupported engravings use page images for recognition. Alphonso groups the printed staves and looks for shared barlines, clefs, opening signatures and rests. Use the source view to verify notes, accidentals and rhythms on scanned pages and enter lyrics from the original. Library data lives in Android app storage or browser site storage. Export copies to transfer scores between devices.
 
 ## Run locally
 

@@ -1,6 +1,6 @@
 import { alignChoir, choirSystems, choirTokens } from './choir-layout.ts';
 import type { ChoirSegment, ChoirToken } from './choir-layout.ts';
-import { accidentalText, numbered } from './score.ts';
+import { accidentalText, eventLyrics, numbered } from './score.ts';
 import type { Score } from './score.ts';
 
 interface PrintArea {
@@ -24,7 +24,9 @@ const CHORD_GAP = 20;
 const LABEL_COLUMN = 39;
 
 function shortPart(name: string) {
-  const standard: Record<string, string> = { Soprano: 'S', Alto: 'A', Tenor: 'T', Bass: 'B' };
+  const standard: Record<string, string> = { Soprano: 'S', Alto: 'A', Tenor: 'T', Bass: 'B',
+    'Soprano / Alto': 'S/A', 'Tenor / Bass': 'T/B', 'Piano RH': 'P. RH', 'Piano LH': 'P. LH',
+    'Additional upper staff': 'Add.', 'Upper staff': 'Up.', 'Lower staff': 'Low.' };
   return standard[name] ?? name;
 }
 
@@ -133,10 +135,11 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
       starts.get(segment)! + (segment.columns.get(tick) ?? 10) * scale;
     const voiceTokens = score.parts.map((_, voice): PlacedToken[] => system.flatMap(segment =>
       choirTokens(segment, voice).map(token => ({ token, x: xFor(segment, token.tick), key: segment.bar.key }))));
-    const lyricSignatures = voiceTokens.map(tokens => JSON.stringify(tokens.filter(item => item.token.lyric)
-      .map(item => [item.x, item.token.lyric])));
-    const lyrics = lyricSignatures.map((signature, index) =>
-      signature !== '[]' && signature !== lyricSignatures[index + 1]);
+    const verseRows = voiceTokens.map(tokens => tokens.map(item => eventLyrics(item.token.event)));
+    const lyricSignatures = verseRows.map((verses, voice) => JSON.stringify(verses.flatMap((lines, i) =>
+      lines.length ? [[voiceTokens[voice][i].x, lines]] : [])));
+    const lyrics = lyricSignatures.map((signature, index) => signature === lyricSignatures[index + 1] ? 0 :
+      Math.max(0, ...verseRows[index].map(verses => verses.length)));
 
     const rows = voiceTokens.map((tokens, voice) => {
       let above = 0;
@@ -159,7 +162,7 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
     const label = first.start === 0 ? first.bar.label : '';
     const headerHeight = label ? 36 : 19;
     const rowHeight = (row: typeof rows[number]) =>
-      row.above + 11 + (row.fermata ? 10 : 0) + row.below + (row.hasTie ? 6 : 0) + (row.lyric ? 17 : 0) + 7;
+      row.above + 11 + (row.fermata ? 10 : 0) + row.below + (row.hasTie ? 6 : 0) + row.lyric * 17 + 7;
     const total = headerHeight + rows.reduce((height, row) => height + rowHeight(row), 0) + 17;
     if (y + total > area.bottom && y > pageTop) {
       pageTop = area.newPage(first.bar.key, first.bar.meter);
@@ -187,9 +190,9 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
       const tokens = voiceTokens[voice];
       for (const [index, placed] of tokens.entries()) {
         writeToken(placed, baseline);
-        if (row.lyric && placed.token.lyric) {
-          fill(placed.token.lyric, placed.x, lyricY, '14px Georgia, serif', INK, 'center', 103);
-        }
+        if (row.lyric) verseRows[voice][index].forEach((verse, verseIndex) => {
+          if (verse) fill(verse, placed.x, lyricY + verseIndex * 16, '14px Georgia, serif', INK, 'center', 103);
+        });
         if (placed.token.event?.fermata) {
           arc(placed.x - 5, placed.x + 5, beamY - 5, -8);
           dot(placed.x, beamY - 6, 1);
@@ -206,7 +209,7 @@ export function printChoir(score: Score, ctx: CanvasRenderingContext2D, area: Pr
 
       for (const segment of system) {
         writeBeams(segment, voice, xFor, beamY);
-        if (!segment.bar.voices[voice].length) {
+        if (!segment.bar.voices[voice].length && !segment.bar.absent?.[voice]) {
           fill('?', (starts.get(segment)! + segment.width * scale / 2), baseline, '13px sans-serif', MARK, 'center');
         }
       }

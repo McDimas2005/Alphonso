@@ -1,4 +1,4 @@
-import { eventLength, keyLabel, measureKeys, measureLength, measureMeters, meterLength, rhythm } from './score.ts';
+import { eventLength, eventLyrics, keyLabel, measureKeys, measureLength, measureMeters, meterLength, rhythm } from './score.ts';
 import type { NoteEvent, Score } from './score.ts';
 
 export type ScoreExportLayout = 'choir' | 'separate' | 'selected';
@@ -20,6 +20,7 @@ export interface ChoirBar {
   length: number;
   beat: number;
   voices: ChoirToken[][];
+  absent?: boolean[];
   repeatStart: boolean;
   repeatEnd: boolean;
   review: boolean;
@@ -108,15 +109,16 @@ export function alignChoir(score: Score): ChoirBar[] {
     const voices = score.parts.map(part => part.measures[index]);
     const meter = meters[index];
     const expected = meterLength(meter) || 4 * QUARTER;
-    const lengths = voices.map(voice => isBarRest(voice.events) ? undefined : measureLength(voice));
+    const lengths = voices.map(voice => voice.absent || isBarRest(voice.events) ? undefined : measureLength(voice));
     const actual = Math.max(0, ...lengths.map(length => length ?? 0));
     const pickup = voices.some(voice => voice.pickup) && actual > 0;
     const length = pickup ? actual : Math.max(expected, actual);
     const key = keys[index];
     const section = voices.find(voice => voice.section)?.section;
+    const ending = voices.find(voice => voice.ending)?.ending;
     const tempo = voices.find(voice => voice.tempo)?.tempo;
     const label = [
-      section, pickup ? 'Pickup' : '',
+      section, ending ? 'Ending ' + ending : '', pickup ? 'Pickup' : '',
       index > 0 && key !== keys[index - 1] ? '1 = ' + keyLabel(key) : '',
       index > 0 && meter !== meters[index - 1] ? meter : '',
       tempo ? '♩ = ' + tempo : ''
@@ -124,6 +126,7 @@ export function alignChoir(score: Score): ChoirBar[] {
     return {
       index, label, key, meter, length, beat: pulseLength(meter) || QUARTER,
       voices: voices.map(voice => timeline(voice.events, length, meter)),
+      absent: voices.map(voice => Boolean(voice.absent && !voice.events.length)),
       repeatStart: voices.some(voice => voice.repeatStart),
       repeatEnd: voices.some(voice => voice.repeatEnd),
       review: lengths.some(voice => voice !== undefined && voice !== length) ||
@@ -146,7 +149,7 @@ export function choirSystems(bars: ChoirBar[], width: number, lyricWidth: (lyric
   for (const bar of bars) {
     const extents = new Map<number, { left: number; right: number }>();
     for (const token of bar.voices.flat()) {
-      const lyric = token.lyric ? lyricWidth(token.lyric) / 2 + 1 : 0;
+      const lyric = Math.max(0, ...eventLyrics(token.event).map(value => value ? lyricWidth(value) / 2 + 1 : 0));
       const altered = token.event?.pitches.some(pitch => pitch.accidental !== undefined);
       const bounds = extents.get(token.tick) ?? { left: 0, right: 0 };
       bounds.left = Math.max(bounds.left, lyric, altered ? 16 : 7);

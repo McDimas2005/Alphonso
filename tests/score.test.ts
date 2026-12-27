@@ -4,9 +4,9 @@ import { assembleParts, recognizePage } from '../src/omr.ts';
 import type { Raster } from '../src/omr.ts';
 import { changeClef, createDemo, numbered, scoreText, signature } from '../src/score.ts';
 
-function exercise(twoParts = false): Raster {
+function exercise(partCount = 1): Raster {
   const width = 850;
-  const height = 580;
+  const height = partCount === 4 ? 850 : 580;
   const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
   const plot = (x: number, y: number) => pixels.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3);
   const rectangle = (x: number, y: number, w: number, h: number) => {
@@ -28,7 +28,15 @@ function exercise(twoParts = false): Raster {
     });
   };
   staff(120, [-2, -1, 0, 1, 2, 3]);
-  if (twoParts) staff(235, [0, 1, 2, 3, 4, 5]);
+  if (partCount === 2) staff(235, [0, 1, 2, 3, 4, 5]);
+  if (partCount === 4) {
+    staff(299, [0, 1, 2, 3, 4, 5]);
+    staff(478, [4, 3, 2, 1, 0, -1]);
+    staff(657, [1, 2, 3]);
+    rectangle(65, 120, 2, 594);
+    rectangle(580, 657 + 14, 16, 6);
+    rectangle(280, 478, 2, 57);
+  }
   return { width, height, pixels };
 }
 
@@ -49,12 +57,21 @@ test('recognition reads ascending pitches and measure boundaries', () => {
 });
 
 test('same-system staves get independent parts and clefs', () => {
-  const { parts } = assembleParts([recognizePage(exercise(true), 1, 'auto')], 'auto');
+  const { parts } = assembleParts([recognizePage(exercise(2), 1, 'auto')], 'auto');
   assert.equal(parts.length, 2);
   assert.equal(parts[1].clef, 'bass');
   assert.deepEqual(parts[1].measures[0].events.map(note => note.pitches[0].step), [18, 19, 20]);
   changeClef(parts[1], 'treble');
   assert.deepEqual(parts[1].measures[0].events.map(note => note.pitches[0].step), [30, 31, 32]);
+});
+
+test('a shared bracket aligns wide scan staves and keeps a printed whole-bar rest', () => {
+  const scan = recognizePage(exercise(4), 1, 'auto');
+  assert.deepEqual(scan.groups.map(group => group.length), [4]);
+  const { parts } = assembleParts([scan], 'auto');
+  assert.deepEqual(parts.map(part => part.measures.length), [2, 2, 2, 2]);
+  assert.ok(parts.every(part => part.measures[1].sourceX === parts[0].measures[1].sourceX));
+  assert.equal(parts[3].measures[1].events[0]?.measureRest, true);
 });
 
 test('blank scans surface a readable error', () => {
