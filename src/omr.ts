@@ -17,7 +17,14 @@ interface Head {
   hollow: boolean;
   stem?: { x: number; tip: number; up: boolean };
 }
-interface StaffReading { measures: Measure[]; clef?: Clef; key?: string; meter?: string }
+interface StaffReading {
+  measures: Measure[];
+  clef?: Clef;
+  key?: string;
+  meter?: string;
+  text?: { left: number; right: number; top: number; bottom: number; space: number;
+    lyricBottom: number; onsets: ScanEvent[][] };
+}
 interface Header { clef?: Clef; end: number; key?: string; meter?: string }
 interface Match { x: number; size: number; score: number }
 interface ScanEvent { x: number; note: NoteEvent }
@@ -755,7 +762,10 @@ function readStaff(ink: Ink, staff: Staff, previous: Staff | undefined, next: St
     measure.events = events.map(event => event.note);
   }
   attachScanTies(ink, staff, onsets.flat());
-  return { measures, clef: header.clef, key: header.key, meter: header.meter };
+  return { measures, clef: header.clef, key: header.key, meter: header.meter,
+    text: { left: header.end, right, top: first, bottom: last, space,
+      lyricBottom: Math.min(last + space * 8.2, next ? next.lines[0].center - space * 2 : ink.height),
+      onsets } };
 }
 
 export function recognizePage(raster: Raster, page: number, layout: Layout): PageReading {

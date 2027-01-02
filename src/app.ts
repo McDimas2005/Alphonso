@@ -490,7 +490,7 @@ async function convert(file: File, settings: ImportSettings) {
         progress.value = page - 1;
       }
       const label = byId('convert-status');
-      if (label) label.textContent = (stage === 'scan' ? 'Recognizing scan' : 'Reading notation') +
+      if (label) label.textContent = (stage === 'text' ? 'Reading lyrics and tempo' : stage === 'scan' ? 'Recognizing scan' : 'Reading notation') +
         ' on page ' + page + ' of ' + total + '…';
     });
     controller.signal.throwIfAborted();

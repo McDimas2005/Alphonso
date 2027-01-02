@@ -1,6 +1,6 @@
 {
   "name": "alphonso-studio",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,17 +14,19 @@
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-reporter=spec tests/*.test.ts",
     "test:browser": "node tests/browser.mjs",
     "android:sync": "npm run build && cap sync android",
-    "prebuild": "node scripts/pdf-assets.mjs",
-    "predev": "node scripts/pdf-assets.mjs"
+    "prebuild": "node scripts/pdf-assets.mjs && node scripts/ocr-assets.mjs",
+    "predev": "node scripts/pdf-assets.mjs && node scripts/ocr-assets.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.7.2",
     "@capacitor/core": "8.7.2",
     "@fontsource-variable/dm-sans": "^5.2.8",
     "@fontsource-variable/manrope": "^5.2.8",
+    "@tesseract.js-data/eng": "1.0.0",
     "jspdf": "^4.0.0",
     "lucide": "npm:lucide-static@^0.577.0",
-    "pdfjs-dist": "5.7.284"
+    "pdfjs-dist": "5.7.284",
+    "tesseract.js": "6.0.1"
   },
   "devDependencies": {
     "@capacitor/cli": "8.7.2",

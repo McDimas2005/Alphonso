@@ -7,3 +7,5 @@ dist/
 *.keystore
 
 /public/pdfjs/
+
+/public/ocr/

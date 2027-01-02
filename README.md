@@ -13,7 +13,7 @@ The choir PDF uses dots for sustained beats, octave dots above and below the num
 
 For supported engraved PDFs, including MuseScore with embedded SMuFL glyphs and Finale Maestro, Alphonso reads the printed clefs, staves, lyric verses, rests, pitches, note durations, key and meter changes, and repeat barlines. It also reads simple ties and supported first and second ending labels. The score editor supports one named part per printed staff and stacked pitches for chords. Compare tuplets and independent rhythms on a shared staff with the original.
 
-Scans and unsupported engravings use page images for recognition. Alphonso groups the printed staves and looks for shared barlines, clefs, opening signatures and rests. Use the source view to verify notes, accidentals and rhythms on scanned pages and enter lyrics from the original. Library data lives in Android app storage or browser site storage. Export copies to transfer scores between devices.
+Scans and unsupported engravings use page images for recognition. Alphonso groups the printed staves and looks for shared barlines, clefs, opening signatures and rests. Bundled English OCR reads printed lyric lines and looks for numeric tempo markings at the start of systems. Review the placement of syllables, verses and tempo in the source view. Library data lives in Android app storage or browser site storage. Export copies to transfer scores between devices.
 
 ## Run locally
 

@@ -5,6 +5,7 @@ import { connectTie, readEngraving } from './engraved';
 import type { EngravedReading } from './engraved';
 import { assembleParts } from './omr';
 import type { PageReading } from './omr';
+import type { startScanText } from './scan-text';
 import { checkMeasureRhythm, measureLength, measureMeters, meterLength } from './score';
 import type { Layout, Part, Score } from './score';
 import { readGeometry } from './pdf-geometry';
@@ -82,10 +83,17 @@ async function renderPage(pdf: PDFDocumentProxy, pageNumber: number, maxDimensio
 
 export async function readScore(
   file: File, settings: ImportSettings, signal: AbortSignal,
-  progress: (page: number, total: number, stage: 'symbols' | 'scan') => void
+  progress: (page: number, total: number, stage: 'symbols' | 'scan' | 'text') => void
 ): Promise<Score> {
   const pdf = await loadPdf(file, signal);
   let worker: Worker | undefined;
+  let textWorker: Awaited<ReturnType<typeof startScanText>> | undefined;
+  let textFailed = false;
+  const stopText = () => {
+    void textWorker?.terminate().catch(() => {});
+    textWorker = undefined;
+  };
+  signal.addEventListener('abort', stopText, { once: true });
   try {
     if (pdf.numPages > MAX_PAGES) {
       throw new Error('This PDF has ' + pdf.numPages + ' pages. Split it into files of ' + MAX_PAGES + ' pages or fewer.');
@@ -117,7 +125,6 @@ export async function readScore(
       const { canvas, canvasContext } = await renderPage(pdf, page, 2000, signal);
       const { width, height } = canvas;
       const pixels = canvasContext.getImageData(0, 0, width, height).data;
-      canvas.width = canvas.height = 0;
       signal.throwIfAborted();
       const scan = await new Promise<PageReading>((resolve, reject) => {
         const cancel = () => reject(signal.reason);
@@ -133,6 +140,26 @@ export async function readScore(
         };
         reader.postMessage({ raster: { width, height, pixels }, page, layout: settings.layout }, [pixels.buffer]);
       });
+      if (!textFailed && scan.groups.length) {
+        progress(page, pdf.numPages, 'text');
+        try {
+          const { startScanText, readScanText } = await import('./scan-text');
+          textWorker ??= await startScanText();
+          signal.throwIfAborted();
+          await new Promise<void>((resolve, reject) => {
+            const abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, { once: true });
+            void readScanText(textWorker!, canvas, scan, signal).then(resolve, reject).finally(() =>
+              signal.removeEventListener('abort', abort));
+          });
+        } catch {
+          signal.throwIfAborted();
+          textFailed = true;
+          stopText();
+        }
+      }
+      canvas.width = canvas.height = 0;
+      for (const group of scan.groups) for (const staff of group) delete staff.text;
       pages.push(scan);
     }
     signal.throwIfAborted();
@@ -188,7 +215,8 @@ export async function readScore(
       warnings: [...new Set([
         ...readings.flatMap(reading => reading.warnings),
         ...(readings.every(reading => reading.engraved) ? [] :
-          ['Scanned pages need review. Check clefs, key, meter, notes and durations against the source. Add lyrics from the original.']),
+          ['Scanned pages need review. Compare notes, lyrics and tempo with the source.']),
+        ...(textFailed ? ['Text recognition could not finish. Check lyrics and tempo in the source.'] : []),
         ...(new Set(readings.filter(reading => reading.parts.length).map(reading => reading.parts.length)).size > 1
           ? ['Staff counts vary across pages. Check part assignments and measure alignment.'] : [])
       ])]
@@ -217,6 +245,8 @@ export async function readScore(
     }
     return result;
   } finally {
+    signal.removeEventListener('abort', stopText);
+    stopText();
     worker?.terminate();
     await pdf.destroy();
   }
