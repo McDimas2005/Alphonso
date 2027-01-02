@@ -12,6 +12,7 @@ export function startScanText() {
     workerPath: new URL('worker.js', root).href,
     corePath: new URL('tesseract-core-lstm.wasm.js', root).href,
     langPath: root.href,
+    gzip: false,
     workerBlobURL: false
   }, { load_system_dawg: '0', load_freq_dawg: '0' });
 }
