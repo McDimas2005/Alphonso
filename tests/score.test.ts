@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createCanvas } from '@napi-rs/canvas';
 import { assembleParts, recognizePage } from '../src/omr.ts';
 import type { Raster } from '../src/omr.ts';
 import { changeClef, createDemo, numbered, scoreText, signature } from '../src/score.ts';
@@ -72,6 +73,63 @@ test('a shared bracket aligns wide scan staves and keeps a printed whole-bar res
   assert.deepEqual(parts.map(part => part.measures.length), [2, 2, 2, 2]);
   assert.ok(parts.every(part => part.measures[1].sourceX === parts[0].measures[1].sourceX));
   assert.equal(parts[3].measures[1].events[0]?.measureRest, true);
+});
+
+test('scan recognition distinguishes an augmentation dot, a flag, an open head and a tie', () => {
+  const width = 830;
+  const height = 450;
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = 'black';
+  const top = 165;
+  const space = 14;
+  for (let row = 0; row < 5; row++) ctx.fillRect(55, top + row * space, 725, 2);
+  for (const x of [55, 355, 780]) ctx.fillRect(x, top, 2, 4 * space + 2);
+  const note = (x: number, position: number, up: boolean, hollow = false) => {
+    const y = top + (8 - position) * space / 2 + .5;
+    ctx.beginPath();
+    ctx.ellipse(x, y, 9.1, 5.9, -.32, 0, 2 * Math.PI);
+    ctx.fill();
+    if (hollow) {
+      ctx.fillStyle = 'white';
+      ctx.beginPath();
+      ctx.ellipse(x, y, 5.3, 2.5, -.42, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.fillStyle = 'black';
+    }
+    ctx.fillRect(up ? x + 7 : x - 9, up ? y - 46 : y, 2.2, 46);
+    return y;
+  };
+  note(143, -1, true);
+  const dotted = note(223, 2, true);
+  ctx.beginPath();
+  ctx.arc(242, dotted - 6, 2.7, 0, 2 * Math.PI);
+  ctx.fill();
+  const flag = note(302, 2, false) + 46;
+  ctx.beginPath();
+  ctx.moveTo(294, flag);
+  ctx.bezierCurveTo(295, flag - 11, 317, flag - 14, 307, flag - 37);
+  ctx.bezierCurveTo(313, flag - 15, 296, flag - 18, 294, flag - 24);
+  ctx.fill();
+  const tied = note(386, 5, false, true);
+  note(552, 5, false);
+  ctx.strokeStyle = 'black';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(387, tied - 11);
+  ctx.quadraticCurveTo(469, tied - 38, 551, tied - 11);
+  ctx.stroke();
+
+  const page = recognizePage({ width, height, pixels: ctx.getImageData(0, 0, width, height).data }, 1, 'single');
+  const part = assembleParts([page], 'single').parts[0];
+  const tokens = part.measures.map(bar => bar.events.map(note =>
+    [note.pitches.map(pitch => pitch.staffPosition), note.duration, Boolean(note.dotted), Boolean(note.tieOut)]));
+  assert.deepEqual(tokens, [
+    [[[-1], 'quarter', false, false], [[2], 'quarter', true, false], [[2], 'eighth', false, false]],
+    [[[5], 'half', false, true], [[5], 'quarter', false, false]]
+  ]);
 });
 
 test('blank scans surface a readable error', () => {

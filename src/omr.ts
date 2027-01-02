@@ -20,6 +20,7 @@ interface Head {
 interface StaffReading { measures: Measure[]; clef?: Clef; key?: string; meter?: string }
 interface Header { clef?: Clef; end: number; key?: string; meter?: string }
 interface Match { x: number; size: number; score: number }
+interface ScanEvent { x: number; note: NoteEvent }
 export interface Raster { width: number; height: number; pixels: Uint8ClampedArray }
 export interface PageReading { page: number; groups: StaffReading[][] }
 
@@ -254,7 +255,20 @@ function readHeader(ink: Ink, staff: Staff): Header {
     clef, key, meter: pair.upper.digit + '/' + pair.lower.digit };
 }
 
-function headShape(ink: Ink, staff: Staff, x: number, y: number) {
+function staffPositionY({ space, lines }: Staff, position: number) {
+  const line = 4 - position / 2;
+  const lower = Math.floor(line);
+  if (lower < 0) return lines[0].center + line * space;
+  if (line >= 4) return lines[4].center + (line - 4) * space;
+  return lines[lower].center + (line - lower) * (lines[lower + 1].center - lines[lower].center);
+}
+
+function onStaffLine(ink: Ink, staff: Staff, x: number, y: number) {
+  return staff.lines.some(line => y >= line.start - 1 && y <= line.end + 1) &&
+    [-1.8, -1.55, 1.55, 1.8].filter(dx => ink.at(x + dx * staff.space, y)).length >= 3;
+}
+
+function headShape(ink: Ink, staff: Staff, x: number, y: number, wide = false) {
   let center = 0;
   let outline = 0;
   let surround = 0;
@@ -263,20 +277,30 @@ function headShape(ink: Ink, staff: Staff, x: number, y: number) {
   let samples = 0;
   let edgeSamples = 0;
   let outsideSamples = 0;
-  for (let dy = -0.56; dy <= .57; dy += .11) {
-    const row = y + dy * staff.space;
-    const line = staff.lines.some(band => Math.round(row) >= band.start && Math.round(row) <= band.end);
-    if (line) continue;
-    for (let dx = -.92; dx <= .93; dx += .12) {
+  let leftInk = 0;
+  let rightInk = 0;
+  let topInk = 0;
+  let bottomInk = 0;
+  const radiusX = wide ? .79 : .63;
+  for (let dy = -.57; dy <= .58; dy += .095) {
+    const row = Math.round(y + dy * staff.space);
+    if (onStaffLine(ink, staff, x, row)) continue;
+    for (let dx = -1.05; dx <= 1.06; dx += .105) {
       const value = ink.at(x + dx * staff.space, row);
-      const radius = ((dx + dy * .34) / .61) ** 2 + (dy / .43) ** 2;
-      if (radius < .36) {
+      const radius = ((dx + dy * (wide ? .07 : .42)) / radiusX) ** 2 + (dy / .43) ** 2;
+      if (radius < .26) {
         center += value;
         samples++;
       } else if (radius < 1.08) {
         outline += value;
         edgeSamples++;
-      } else if (Math.abs(dx) < .74 || Math.abs(dy) < .31) {
+        if (value) {
+          if (dx < -.27) leftInk++;
+          if (dx > .27) rightInk++;
+          if (dy < -.17) topInk++;
+          if (dy > .17) bottomInk++;
+        }
+      } else if (Math.abs(dx) < radiusX + .12 || Math.abs(dy) < .31) {
         surround += value;
         outsideSamples++;
       }
@@ -289,10 +313,12 @@ function headShape(ink: Ink, staff: Staff, x: number, y: number) {
   center /= samples || 1;
   outline /= edgeSamples || 1;
   surround /= outsideSamples || 1;
-  const hollow = center < .43;
+  const enclosed = Math.min(leftInk, rightInk, topInk, bottomInk) >= 3;
+  const hollow = samples >= 3 && center < .63 && enclosed;
   const balance = Math.abs(moment) / Math.max(weight, 1);
-  const quality = (hollow ? outline * 1.04 : center * .43 + outline * .61) - surround * .7 - balance * .8;
-  return { quality, hollow, surround, outline };
+  const quality = (hollow ? outline * 1.02 + (1 - center) * .12 : center * .43 + outline * .61) -
+    surround * .75 - balance * .88;
+  return { quality, hollow, surround, outline, center, enclosed };
 }
 
 function shapesForStaff(ink: Ink, staff: Staff, top: number, bottom: number, bars: Band[], start: number): Head[] {
@@ -312,19 +338,23 @@ function shapesForStaff(ink: Ink, staff: Staff, top: number, bottom: number, bar
         const sign = up ? -1 : 1;
         const step = Math.round((lowLine - near) * 2 / space);
         for (let position = step - 4; position <= step + 4; position++) {
-          const y = lowLine - position * space / 2;
+          const y = staffPositionY(staff, position);
           const extent = (y - tip) * (up ? 1 : -1) / space;
-          if (extent < 2.15 || y < top || y > bottom) continue;
-          for (const offset of [.42, .61, .78]) {
+          const overhang = (y - near) * (up ? 1 : -1) / space;
+          if (extent < 2.15 || overhang > .63 || y < top || y > bottom) continue;
+          for (const offset of [.44, .61, .78]) {
             const center = x + sign * space * offset;
-            const shape = headShape(ink, staff, center, y);
-            const score = shape.quality - Math.max(0, Math.abs(y - near) / space - .4) * .025;
-            if (center < start || score < (shape.hollow ? .38 : .44)) continue;
-            const key = position + ':' + Math.round(center / Math.max(1, space * .35));
-            const existing = stems.get(key);
-            if (!existing || score > existing.quality) {
-              stems.set(key, { x: center, y, position, quality: score, hollow: shape.hollow,
-                stem: { x, tip, up } });
+            for (const adjust of [0, -.13, .13]) {
+              const shape = headShape(ink, staff, center, y + adjust * space);
+              const score = shape.quality - Math.max(0, Math.abs(y - near) / space - .52) * .068 -
+                Math.abs(adjust) * .22;
+              if (center < start || !shape.enclosed || score < (shape.hollow ? .45 : .49)) continue;
+              const key = position + ':' + Math.round(center / Math.max(1, space * .35));
+              const existing = stems.get(key);
+              if (!existing || score > existing.quality) {
+                stems.set(key, { x: center, y: y + adjust * space, position, quality: score, hollow: shape.hollow,
+                  stem: { x, tip, up } });
+              }
             }
           }
         }
@@ -335,12 +365,14 @@ function shapesForStaff(ink: Ink, staff: Staff, top: number, bottom: number, bar
   const result: Head[] = [];
   for (const candidate of all) {
     const duplicate = result.some(head => {
-      if (Math.abs(head.x - candidate.x) < space * .9 && Math.abs(head.y - candidate.y) <= space * .51) return true;
-      // A flag can resemble a notehead at the opposite end of the same stem.
-      return candidate.stem && head.stem && head.stem.up !== candidate.stem.up &&
-        Math.abs(head.stem.x - candidate.stem.x) < space * .34 &&
-        Math.abs(head.stem.tip - candidate.y) < space * .8 &&
-        Math.abs(candidate.stem.tip - head.y) < space * .8;
+      if (Math.abs(head.x - candidate.x) < space * .9 && Math.abs(head.position - candidate.position) <= 1) return true;
+      if (!candidate.stem || !head.stem || candidate.stem.up === head.stem.up) return false;
+      const sameStroke = Math.abs(head.stem.x - candidate.stem.x) < space * .35;
+      // A curved flag has a vertical stroke of its own. Its apparent stem leads back
+      // toward the real notehead, and the apparent head is within the flag region.
+      return Math.abs(candidate.stem.tip - head.y) < space * .95 &&
+        Math.abs(head.stem.tip - candidate.y) < space * 1.85 &&
+        (sameStroke || Math.abs(head.x - candidate.x) < space * .88 && head.quality - candidate.quality > .13);
     });
     if (!duplicate) result.push(candidate);
   }
@@ -348,13 +380,13 @@ function shapesForStaff(ink: Ink, staff: Staff, top: number, bottom: number, bar
   // Stemless whole notes need a complete hollow outline and no nearby stemmed head.
   const whole: Head[] = [];
   for (let position = -4; position <= 12; position++) {
-    const y = lowLine - position * space / 2;
+    const y = staffPositionY(staff, position);
     if (y < top || y > bottom) continue;
     for (let x = Math.round(start); x < right; x += Math.max(1, Math.floor(space / 8))) {
       if (inBar(x) || ink.at(x, y - space * .33) + ink.at(x, y + space * .33) < 2) continue;
-      if (result.some(head => Math.abs(head.x - x) < space * 1.05 && Math.abs(head.y - y) < space * .85)) continue;
-      const shape = headShape(ink, staff, x, y);
-      if (shape.hollow && shape.outline > .48 && shape.surround < .23 && shape.quality > .38) {
+      if (result.some(head => Math.abs(head.x - x) < space * 1.5 && Math.abs(head.y - y) < space * 3.3)) continue;
+      const shape = headShape(ink, staff, x, y, true);
+      if (shape.hollow && shape.center < .28 && shape.outline > .46 && shape.surround < .20 && shape.quality > .43) {
         whole.push({ x, y, position, hollow: true, quality: shape.quality });
       }
     }
@@ -394,28 +426,63 @@ function stemRhythm(ink: Ink, staff: Staff, head: Head, neighbors: Head[]): Dura
     }).length >= 3;
     return secondary ? 'sixteenth' : 'eighth';
   }
-  const flag = (name: keyof typeof glyphs) => Math.max(...[-.22, 0, .22].map(offset =>
-    matchSymbol(ink, staff, name, x - space * .16, x + space * .16, tip + offset * space, [.9, 1.08]).score));
+  const flag = (name: keyof typeof glyphs) => Math.max(...[-.38, -.19, 0, .19, .38].map(offset =>
+    matchSymbol(ink, staff, name, x - space * .23, x + space * .23, tip + offset * space, [.84, 1, 1.16]).score));
   const eighth = flag(up ? 'flagUp' : 'flagDown');
   const sixteenth = flag(up ? 'doubleFlagUp' : 'doubleFlagDown');
   if (sixteenth >= .65 && sixteenth > eighth + .055) return 'sixteenth';
   if (eighth >= .57) return 'eighth';
+  const wing = [.65, .85, 1.05, 1.25, 1.45, 1.65, 1.85, 2.05].filter(offset => {
+    const y = Math.round(tip + sign * offset * space);
+    if (Math.abs(y - head.y) < space * 1.08 || onStaffLine(ink, staff, x, y)) return false;
+    return [.42, .58, .74, .9, 1.06].filter(dx => ink.at(x + dx * space, y)).length >= 2;
+  });
+  if (wing.length >= 3 && eighth > .37) return 'eighth';
   return 'quarter';
 }
 
 function hasDot(ink: Ink, staff: Staff, head: Head, nextX: number) {
   const { space } = staff;
-  const start = Math.round(head.x + space * .82);
-  const end = Math.min(Math.round(head.x + space * 2.03), Math.round(nextX - space * .72));
-  const rows = head.position % 2 === 0 ? [head.y - space / 2, head.y + space / 2] : [head.y];
-  for (const center of rows) {
-    for (let y = Math.round(center - space * .2); y <= Math.round(center + space * .2); y++) {
-      const row = runs(start - Math.ceil(space * .3), end + Math.ceil(space * .3), x => Boolean(ink.at(x, y)));
-      if (row.some(band => band.center >= start && band.center <= end &&
-          band.end - band.start <= space * .37 && !ink.at(band.start - 1, y) && !ink.at(band.end + 1, y) &&
-          !ink.at(band.center, y - space * .32) && !ink.at(band.center, y + space * .32) &&
-          (band.end > band.start || ink.at(band.center, y - 1) || ink.at(band.center, y + 1)))) return true;
+  const left = Math.round(head.x + space * .61);
+  const right = Math.min(Math.round(head.x + space * 2.52), Math.round(nextX - space * .52));
+  const top = Math.round(head.y - space * 1.02);
+  const bottom = Math.round(head.y + space * 1.02);
+  const width = right - left + 1;
+  const height = bottom - top + 1;
+  if (width < 3) return false;
+  const pixels = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      pixels[y * width + x] = Number(ink.at(left + x, top + y) && !onStaffLine(ink, staff, left + x, top + y));
     }
+  }
+  for (let seed = 0; seed < pixels.length; seed++) {
+    if (!pixels[seed]) continue;
+    const queue = [seed];
+    pixels[seed] = 0;
+    let minX = width, minY = height, maxX = 0, maxY = 0;
+    for (const offset of queue) {
+      const x = offset % width;
+      const y = Math.floor(offset / width);
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      for (let row = Math.max(0, y - 1); row <= Math.min(height - 1, y + 1); row++) {
+        for (let col = Math.max(0, x - 1); col <= Math.min(width - 1, x + 1); col++) {
+          const neighbor = row * width + col;
+          if (!pixels[neighbor]) continue;
+          pixels[neighbor] = 0;
+          queue.push(neighbor);
+        }
+      }
+    }
+    if (minX <= 0 || maxX >= width - 1 || minY <= 0 || maxY >= height - 1) continue;
+    const w = maxX - minX + 1;
+    const h = maxY - minY + 1;
+    const cx = left + (minX + maxX) / 2;
+    const cy = top + (minY + maxY) / 2;
+    if (Math.min(w, h) >= Math.max(2, space * .14) && Math.max(w, h) <= space * .63 &&
+        w / h >= .55 && w / h <= 1.9 && queue.length >= Math.max(4, space ** 2 * .036, w * h * .48) &&
+        cx - head.x >= space * 1.06 && Math.abs(cy - head.y) <= space * .75) return true;
   }
   return false;
 }
@@ -480,6 +547,74 @@ function attachedHead(ink: Ink, staff: Staff, x: number) {
   return false;
 }
 
+function restInkHeight(ink: Ink, staff: Staff, match: Match, y: number) {
+  const { space } = staff;
+  const rows: number[] = [];
+  const center = match.x + match.size / 2;
+  for (let row = Math.round(y - space * 1.7); row <= y + space * 1.7; row++) {
+    if (onStaffLine(ink, staff, center, row)) continue;
+    let dark = 0;
+    for (let x = Math.round(center - space * .48); x <= center + space * .48; x++) dark += ink.at(x, row);
+    if (dark >= Math.max(2, space * .16)) rows.push(row);
+  }
+  return rows.length ? (rows.at(-1)! - rows[0] + 1) / space : 0;
+}
+
+function attachScanTies(ink: Ink, staff: Staff, events: ScanEvent[]) {
+  const { space } = staff;
+  for (let i = 1; i < events.length; i++) {
+    const a = events[i - 1];
+    const b = events[i];
+    const [pitch] = a.note.pitches;
+    const [next] = b.note.pitches;
+    const width = b.x - a.x;
+    if (width < space * 2.3 || width > space * 26 || a.note.pitches.length !== 1 ||
+        b.note.pitches.length !== 1 || pitch.step !== next.step ||
+        pitch.accidental !== undefined && next.accidental !== undefined && pitch.accidental !== next.accidental) continue;
+    const y = staffPositionY(staff, pitch.step);
+    const samples = [.12, .21, .30, .40, .50, .60, .70, .79, .88];
+    const extent = Math.max(1, Math.round(space * .135));
+    const maxOffset = Math.min(3.75, .42 + width / (2.35 * space));
+    const close = width < space * 6;
+    const curveInk = (x: number, expected: number) => {
+      for (let row = expected - extent; row <= expected + extent; row++) {
+        if (ink.at(x, row) && !onStaffLine(ink, staff, x, row)) return 1;
+      }
+      return onStaffLine(ink, staff, x, expected) ? -1 : 0;
+    };
+    const hasArc = [-1, 1].some(side => {
+      for (let offset = .68; offset <= maxOffset; offset += .22) {
+        for (let depth = .46; depth <= 1.9; depth += .17) {
+          const curve = (t: number) => Math.round(y + side * space * (offset + depth * 4 * t * (1 - t)));
+          if (samples.filter(t => curveInk(a.x + width * t, curve(t)) === 1).length < 8) continue;
+          let hits = 0;
+          let tested = 0;
+          let gap = 0;
+          let longestGap = 0;
+          const span = Math.floor(width * .8);
+          for (let column = 0; column <= span; column++) {
+            const x = a.x + width * .1 + column;
+            const evidence = curveInk(x, curve((x - a.x) / width));
+            hits += Number(evidence === 1);
+            tested += Number(evidence >= 0);
+            gap = evidence === 0 ? gap + 1 : 0;
+            longestGap = Math.max(longestGap, gap);
+          }
+          // Letters under a short span can look curved in sparse samples. Require
+          // a nearly continuous stroke there before treating it as a tie.
+          if (hits >= tested * (close ? .93 : .85) && hits >= span * .52 &&
+              (!close || longestGap <= space * .24)) return true;
+        }
+      }
+      return false;
+    });
+    if (hasArc) {
+      a.note.tieOut = true;
+      next.accidental ??= pitch.accidental;
+    }
+  }
+}
+
 function sharedBoundaries(ink: Ink, group: Staff[], bars: Map<Staff, Band[]>, headers: Map<Staff, Header>) {
   const first = group[0];
   const tolerance = Math.max(2, first.space * .45);
@@ -529,9 +664,10 @@ function readStaff(ink: Ink, staff: Staff, previous: Staff | undefined, next: St
     sourceWidth: (boundaries[index + 1] - start) / ink.width
   }));
   const heads = shapesForStaff(ink, staff, top, bottom, bars.filter(bar =>
-    boundaries.some(x => Math.abs(bar.center - x - shift) < space * 1.6)),
+    boundaries.some(x => Math.abs(bar.center - x - shift) < space * .8) ||
+    bar.center > right - space * 1.55 && !attachedHead(ink, staff, bar.center)),
   header.end + space * .48);
-  const onsets: { x: number; note: NoteEvent }[][] = measures.map(() => []);
+  const onsets: ScanEvent[][] = measures.map(() => []);
   const accidentals = measures.map(() => new Map<number, Accidental>());
   for (const [index, head] of heads.entries()) {
     const boundary = boundaries.findIndex(x => head.x - shift < x);
@@ -548,8 +684,8 @@ function readStaff(ink: Ink, staff: Staff, previous: Staff | undefined, next: St
       if (marks[0].score >= .78) accidentals[bar].set(head.position, marks[0].value);
     }
     const pitch = { step: head.position, staffPosition: head.position, accidental: accidentals[bar].get(head.position) };
-    const sharesStem = previousHead?.stem && head.stem
-      && Math.abs(previousHead.stem.x - head.stem.x) < space * .32;
+    const sharesStem = previousHead?.stem && head.stem && previousHead.stem.up === head.stem.up &&
+      Math.abs(previousHead.stem.x - head.stem.x) < space * .32;
     if (existing && previousHead && (sharesStem || head.x - previousHead.x < space * .6)) {
       if (!existing.pitches.some(note => note.step === pitch.step)) existing.pitches.push(pitch);
     } else {
@@ -584,11 +720,18 @@ function readStaff(ink: Ink, staff: Staff, previous: Staff | undefined, next: St
         if (rest.duration !== 'whole' && !ink.at(x + space * .55, rest.y - space * .28) &&
             !ink.at(x + space * .55, rest.y + space * .28) &&
             !ink.at(x + space * .5, rest.y + space * .64)) continue;
-        const offsets = rest.duration === 'whole' ? [-.18, 0, .18] : [0];
+        const offsets = rest.duration === 'quarter' ? [-.3, -.15, 0, .15, .3] :
+          rest.duration === 'whole' ? [-.18, 0, .18] : [0];
         const match = offsets.map(offset =>
-          matchSymbol(ink, staff, rest.name, x, x, rest.y + offset * space, [.85, 1, 1.15]))
+          matchSymbol(ink, staff, rest.name, x, x, rest.y + offset * space,
+            rest.duration === 'quarter' ? [.78, .94, 1.1, 1.25] : [.85, 1, 1.15]))
           .sort((a, b) => b.score - a.score)[0];
-        if (match.score < (rest.duration === 'eighth' || rest.duration === 'sixteenth' ? .74 : .71)) continue;
+        const threshold = rest.duration === 'quarter' ? .63 :
+          rest.duration === 'eighth' || rest.duration === 'sixteenth' ? .74 : .71;
+        if (match.score < threshold) continue;
+        const span = restInkHeight(ink, staff, match, rest.y);
+        if (rest.duration === 'quarter' && span < 1.6 ||
+            rest.duration === 'half' && (span < .24 || span > .92)) continue;
         found.push({ x: x + match.size / 2, score: match.score,
           note: { pitches: [], duration: rest.duration, measureRest: rest.duration === 'whole' || undefined,
             uncertain: match.score < .83 } });
@@ -608,8 +751,10 @@ function readStaff(ink: Ink, staff: Staff, previous: Staff | undefined, next: St
       }));
     if (bar > 0 && repeatDots(boundaries[bar] + shift, 1)) measure.repeatStart = true;
     if (repeatDots(boundaries[bar + 1] + shift, -1)) measure.repeatEnd = true;
-    measure.events = events.sort((a, b) => a.x - b.x).map(event => event.note);
+    events.sort((a, b) => a.x - b.x);
+    measure.events = events.map(event => event.note);
   }
+  attachScanTies(ink, staff, onsets.flat());
   return { measures, clef: header.clef, key: header.key, meter: header.meter };
 }
 
